@@ -176,6 +176,37 @@ namespace IntelOrca.Biohazard.Tests.Mt
         }
 
         [Fact]
+        public void AddAndRemove_KeepsCountsAndOffsets()
+        {
+            var original = CreateSyntheticLoc2();
+            var file = new ArrangeFile(original);
+            var builder = file.ToBuilder();
+
+            // Add a record to the first room, a new room 8 in between, and drop the enemy
+            var added = ArrangeBuilderEntry.CreateItem(43, 1, new Vector3(1, 2, 3), Vector3.Zero);
+            builder.Rooms[0].Entries.Add(added);
+            builder.GetOrAddRoom(8).Entries.Add(builder.Rooms[0].Entries[1].Clone());
+            builder.Rooms[0].Entries.RemoveAt(0);
+            var rebuilt = builder.ToArrangeFile();
+
+            Assert.Equal(new ushort[] { 7, 8, 9 }, rebuilt.Rooms.Select(x => x.RoomId));
+            Assert.Equal(new[] { 2, 1, 0 }, rebuilt.Rooms.Select(x => x.Entries.Count));
+            Assert.Equal(new[] { 12, 12 + 4 + 2 * 32, 12 + 4 + 2 * 32 + 4 + 32 }, rebuilt.Rooms.Select(x => x.Offset));
+            Assert.Equal(new ushort[] { 151 }, rebuilt.DemoRoomIds);
+            Assert.Equal(original.Length + 4 + 32, rebuilt.Data.Length);
+            Assert.Equal(original.AsSpan(48, 32).ToArray(), rebuilt.GetEntries(7)[0].Data.ToArray());
+            Assert.Equal(original.AsSpan(48, 32).ToArray(), rebuilt.GetEntries(8)[0].Data.ToArray());
+            Assert.Equal(43, rebuilt.GetEntries(7)[1].ItemId);
+
+            // The source file and the built file do not share state with the builder
+            added.ItemId = 44;
+            builder.Rooms.Clear();
+            Assert.Equal(original, file.Data.ToArray());
+            Assert.Equal(43, rebuilt.GetEntries(7)[1].ItemId);
+            Assert.Equal(3, rebuilt.Count);
+        }
+
+        [Fact]
         public void BuilderEntry_RawData()
         {
             var entry = new ArrangeBuilderEntry();

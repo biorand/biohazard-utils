@@ -6,6 +6,12 @@ namespace IntelOrca.Biohazard.Mt.Arrange
 {
     public sealed partial class ArrangeFile
     {
+        /// <remarks>
+        /// The game copies every record of the loaded table into a fixed runtime table. The story and
+        /// Leech Hunter tables share 980 saved slots with the items the player drops, and
+        /// <see cref="LocTbl.Obstacles"/> has 256 slots of its own. A room shows at most 28 floor items,
+        /// including dropped ones. Only room ids 0 to 174 are loaded. None of this is checked here.
+        /// </remarks>
         public sealed class Builder
         {
             public uint Version { get; set; } = DefaultVersion;
@@ -17,7 +23,7 @@ namespace IntelOrca.Biohazard.Mt.Arrange
             public List<ArrangeBuilderRoom> Rooms { get; } = new List<ArrangeBuilderRoom>();
 
             /// <summary>
-            /// See <see cref="ArrangeFile.DemoRoomIds"/>.
+            /// See <see cref="ArrangeFile.DemoRoomIds"/>. The game keeps at most 10.
             /// </summary>
             public List<ushort> DemoRoomIds { get; } = new List<ushort>();
 

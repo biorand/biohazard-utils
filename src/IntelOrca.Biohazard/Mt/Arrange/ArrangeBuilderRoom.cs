@@ -13,8 +13,11 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public ushort RoomId { get; set; }
 
         /// <summary>
-        /// Records in the order they are written. The game tracks picked up items by their position in
-        /// the loaded table, so reordering or removing records changes which saved state applies to them.
+        /// Records in the order they are written. The game gives every record a save slot by its
+        /// position in the whole loaded table (rooms in id order, then records in file order), and
+        /// tracks picked up items and dead enemies by that slot. Adding, removing or reordering records
+        /// in any room therefore shifts the slots of every later room, so saves made with a different
+        /// table no longer line up. A new game is not affected.
         /// </summary>
         public List<ArrangeBuilderEntry> Entries { get; } = new List<ArrangeBuilderEntry>();
 
