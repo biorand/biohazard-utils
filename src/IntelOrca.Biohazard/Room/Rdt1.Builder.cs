@@ -132,7 +132,7 @@ namespace IntelOrca.Biohazard.Room
                 {
                     for (var i = 0; i < 8 - espTable.Length; i++)
                         bw.Write(-1);
-                    foreach (var o in espTable.Reverse())
+                    foreach (var o in Enumerable.Reverse(espTable))
                         bw.Write(o);
                     offsetTable[14] = (int)ms.Position - 4;
                 }
@@ -183,7 +183,7 @@ namespace IntelOrca.Biohazard.Room
                 {
                     for (var i = 0; i < 8 - espTimTable.Length; i++)
                         bw.Write(-1);
-                    foreach (var o in espTimTable.Reverse())
+                    foreach (var o in Enumerable.Reverse(espTimTable))
                         bw.Write(o);
                     offsetTable[15] = (int)ms.Position - 4;
                 }

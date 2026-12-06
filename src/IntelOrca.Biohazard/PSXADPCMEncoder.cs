@@ -23,7 +23,7 @@ namespace IntelOrca.Biohazard
                 nTotalFrames++;
 
             var data = new byte[nTotalFrames * 16];
-            var outFrames = MemoryMarshal.Cast<byte, SPUADPCMFrame>(data);
+            var outFrames = MemoryMarshal.Cast<byte, SPUADPCMFrame>(data.AsSpan());
             var lpcTap = new int[2];
             for (var frame = 0; frame < nFrames; frame++)
             {

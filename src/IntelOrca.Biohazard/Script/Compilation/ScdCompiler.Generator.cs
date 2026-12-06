@@ -93,7 +93,7 @@ namespace IntelOrca.Biohazard.Script.Compilation
             {
                 // Make sure order is correct and create empty procedures for missing required ones
                 var procedures = _procedures.ToList();
-                foreach (var procName in startProcs.Reverse())
+                foreach (var procName in Enumerable.Reverse(startProcs))
                 {
                     var index = procedures.FindIndex(x => x.Name == procName);
                     if (index == -1)

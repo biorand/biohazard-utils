@@ -184,7 +184,7 @@ namespace IntelOrca.Biohazard
             {
                 var colours = MemoryMarshal.Cast<byte, int>(paletteData);
                 var resultData = new byte[colours.Length * 4];
-                var result = MemoryMarshal.Cast<byte, int>(resultData);
+                var result = MemoryMarshal.Cast<byte, int>(resultData.AsSpan());
                 var parts = colours.Length / 32;
                 var stripes = 2;
                 var colors = 8;

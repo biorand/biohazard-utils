@@ -182,7 +182,7 @@ namespace IntelOrca.Biohazard.Room
                         // EFF relative offsets
                         for (var i = 0; i < maxEsps - espTable.Length; i++)
                             bw.Write(-1);
-                        foreach (var o in espTable.Reverse())
+                        foreach (var o in Enumerable.Reverse(espTable))
                             bw.Write(o);
 
                         offsetTable[tableIndex + 1] = (int)ms.Position - 4;

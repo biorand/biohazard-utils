@@ -19,7 +19,7 @@ namespace IntelOrca.Biohazard.Room
         public Rid WithPriOffset(int newOffset)
         {
             var data = Data.ToArray();
-            var cameras = MemoryMarshal.Cast<byte, Camera>(data);
+            var cameras = MemoryMarshal.Cast<byte, Camera>(data.AsSpan());
             if (cameras.Length > 0)
             {
                 var baseOffset = uint.MaxValue;
