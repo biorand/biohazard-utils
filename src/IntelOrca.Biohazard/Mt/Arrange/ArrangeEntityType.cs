@@ -63,8 +63,9 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public const byte Item = 0x71;
 
         /// <summary>
-        /// Marks an item that a room script hands out, e.g. the key on a corpse. The sub type is the
-        /// item id. Changing the record alone does not change what the script gives.
+        /// Marks the spot where a room script hands out an item, e.g. the key on a corpse; the sub type
+        /// is the item id. The game does not spawn these records, so changing one does not change
+        /// what the script gives.
         /// </summary>
         public const byte ScriptItem = 0x78;
 

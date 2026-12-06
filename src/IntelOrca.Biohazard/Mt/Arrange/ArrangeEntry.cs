@@ -14,11 +14,13 @@ namespace IntelOrca.Biohazard.Mt.Arrange
     /// <code>
     /// 0x00  u8     entity type, see <see cref="ArrangeEntityType"/>
     /// 0x01  u8     sub type; the item id for items (0x71) and script items (0x78), 0 for enemies
-    /// 0x02  u8     flag; items only appear once enemy flag (0x312 + flag) is set, 0 = always
-    /// 0x03  u8     param 3; for items bit 0 marks a pickup that a room script hands out
-    /// 0x04  u8     param 4; 0 for every item
-    /// 0x05  u8     param 5; 0xFF for every item, varies for enemies
-    /// 0x06  u16    amount; item quantity (0xFFFF = infinite), 150 / 250 for the player records
+    /// 0x02  u8     flag; the record only spawns once flag (0x312 + flag) is set, 0 = always
+    /// 0x03  u8     param 3; items: bit 0 marks a pickup that a room script hands out,
+    ///              enemies: AI activation flag (0x612 + n)
+    /// 0x04  u8     param 4; enemies: visibility flag (0x712 + n), 0 for every item
+    /// 0x05  u8     param 5; enemies: initial state / pose, 0xFF for every item
+    /// 0x06  u16    amount; items: quantity (0xFFFF = infinite), enemies: HP tier,
+    ///              150 / 250 for the player records
     /// 0x08  f32[3] position (x, y, z)
     /// 0x14  f32[3] rotation (x, y, z) in radians
     /// </code>
@@ -62,29 +64,33 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public byte ItemId => Span[OffsetSubType];
 
         /// <summary>
-        /// For items: the record is only spawned once enemy flag <c>0x312 + Flag</c> is set (0 means
-        /// always). Enemies use the same byte with a meaning that is not fully known.
+        /// The record is only spawned once global flag <c>0x312 + Flag</c> (the enemy flag set of room
+        /// scripts) is set; 0 means always.
         /// </summary>
         public byte Flag => Span[OffsetFlag];
 
         /// <summary>
         /// For items, bit 0 marks a visual pickup whose pickup prompt comes from a room script
-        /// (<c>.bes2</c>); changing such an item also needs the script changed. Raw for other types.
+        /// (<c>.bes2</c>); changing such an item also needs the script changed. For enemies, static
+        /// analysis says it is the AI activation flag (<c>0x612 + n</c>). Not verified in game.
         /// </summary>
         public byte Param3 => Span[OffsetParam3];
 
         /// <summary>
-        /// Not fully understood; 0 for every item.
+        /// 0 for every item. For enemies, static analysis says it is a visibility flag
+        /// (<c>0x712 + n</c>). Not verified in game.
         /// </summary>
         public byte Param4 => Span[OffsetParam4];
 
         /// <summary>
-        /// Not fully understood; 0xFF for every item (an item that has not been moved), varies for enemies.
+        /// 0xFF for every item (an item that has not been moved). For enemies, static analysis says
+        /// it is the initial state or pose. Not verified in game.
         /// </summary>
         public byte Param5 => Span[OffsetParam5];
 
         /// <summary>
-        /// Item quantity or ammo (0xFFFF is infinite). Other types use it for other values.
+        /// Item quantity or ammo (0xFFFF is infinite). For enemies, static analysis says it is the HP
+        /// tier; the player records have 150 or 250.
         /// </summary>
         public ushort Amount => BinaryPrimitives.ReadUInt16LittleEndian(Span.Slice(OffsetAmount));
 
