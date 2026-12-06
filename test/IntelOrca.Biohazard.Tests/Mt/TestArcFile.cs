@@ -201,6 +201,18 @@ namespace IntelOrca.Biohazard.Tests.Mt
         }
 
         [Fact]
+        public void Builder_DuplicateEntry_Throws()
+        {
+            var builder = new ArcFile.Builder();
+            builder.Add(@"misc\a", TexHash, new byte[1]);
+            builder.Add(@"misc\a", UnknownHash, new byte[1]);
+            builder.ToArcFile();
+
+            builder.Add("MISC/A", TexHash, new byte[1]);
+            Assert.Throws<InvalidOperationException>(() => builder.ToArcFile());
+        }
+
+        [Fact]
         public void Builder_UnknownExtension_Throws()
         {
             var builder = new ArcFile.Builder();

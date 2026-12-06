@@ -176,6 +176,14 @@ namespace IntelOrca.Biohazard.Mt.Arc
             return true;
         }
 
+        internal static string NormalizePath(string path)
+        {
+            var chars = new char[path.Length];
+            for (var i = 0; i < chars.Length; i++)
+                chars[i] = NormalizePathChar(path[i]);
+            return new string(chars);
+        }
+
         private static char NormalizePathChar(char c)
         {
             if (c == '/')

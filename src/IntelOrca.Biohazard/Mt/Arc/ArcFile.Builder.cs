@@ -74,6 +74,14 @@ namespace IntelOrca.Biohazard.Mt.Arc
                 if (Entries.Count > ushort.MaxValue)
                     throw new InvalidOperationException($"An ARC file can not have more than {ushort.MaxValue} entries.");
 
+                // Lookups are by (path, type), so a duplicate would shadow or be shadowed by the other entry
+                var seen = new HashSet<(string, uint)>();
+                foreach (var entry in Entries)
+                {
+                    if (!seen.Add((NormalizePath(entry.Path), entry.TypeHash)))
+                        throw new InvalidOperationException($"'{entry.FullPath}' is in the archive more than once.");
+                }
+
                 var compressed = new ReadOnlyMemory<byte>[Entries.Count];
                 var tableEnd = HeaderSize + Entries.Count * EntrySize;
                 var dataStart = (tableEnd + DataAlignment - 1) / DataAlignment * DataAlignment;
