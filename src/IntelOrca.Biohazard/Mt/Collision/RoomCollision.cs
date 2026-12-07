@@ -52,6 +52,9 @@ namespace IntelOrca.Biohazard.Mt.Collision
         public const int LayerStride = CollisionLayer.Size;
         public const int PairStride = CollisionPair.Size;
 
+        public const int MaxWalkGridDimension = 4096;
+        public const int MaxWalkGridCells = 16 * 1024 * 1024;
+
         private const int GridRayCount = 16;
         private const int ClearanceRayCount = 24;
 
@@ -138,6 +141,9 @@ namespace IntelOrca.Biohazard.Mt.Collision
             var headerMax = ReadVector3(data.Slice(0x40, 12));
             var bvhSize = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(0x50, 4));
 
+            if (!IsFinite(headerMin) || !IsFinite(headerMax))
+                throw new InvalidDataException("SBC header contains non-finite bounds.");
+
             if (objectCount != 1)
                 throw new InvalidDataException($"Unsupported SBC object count {objectCount}.");
 
@@ -153,7 +159,17 @@ namespace IntelOrca.Biohazard.Mt.Collision
             if (data.Length >= HeaderSize + 0x40 &&
                 BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(HeaderSize, 4)) == BvhMagic)
             {
-                bvhNodeCount = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(HeaderSize + 0x30, 4)));
+                if (bvhSize < BvhNodeSize || bvhSize % BvhNodeSize != 0)
+                    throw new InvalidDataException($"Invalid SBC BVH size 0x{bvhSize:X}.");
+
+                var expectedNodeCount = (bvhSize / BvhNodeSize) - 1u;
+                var rawNodeCount = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(HeaderSize + 0x30, 4));
+                if (rawNodeCount != expectedNodeCount || rawNodeCount > int.MaxValue)
+                {
+                    throw new InvalidDataException(
+                        $"SBC BVHC node count {rawNodeCount} does not match bvhSize 0x{bvhSize:X} (expected {expectedNodeCount}).");
+                }
+                bvhNodeCount = (int)rawNodeCount;
             }
 
             var vertices = new Vector3[vertexCount];
@@ -163,6 +179,8 @@ namespace IntelOrca.Biohazard.Mt.Collision
             {
                 var offset = (int)verticesOffset + i * VertexStride;
                 var v = ReadVector3(data.Slice(offset, 12));
+                if (!IsFinite(v))
+                    throw new InvalidDataException($"SBC vertex {i} contains non-finite coordinates.");
                 vertices[i] = v;
                 boundsMin = Vector3.Min(boundsMin, v);
                 boundsMax = Vector3.Max(boundsMax, v);
@@ -192,6 +210,8 @@ namespace IntelOrca.Biohazard.Mt.Collision
             {
                 var offset = (int)facesOffset + i * FaceStride;
                 var normal = ReadVector3(data.Slice(offset, 12));
+                if (!IsFinite(normal))
+                    throw new InvalidDataException($"SBC face {i} contains non-finite normal.");
                 var v0 = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset + 0x0C, 2));
                 var v1 = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset + 0x0E, 2));
                 var v2 = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset + 0x10, 2));
@@ -258,7 +278,7 @@ namespace IntelOrca.Biohazard.Mt.Collision
             uint floorMask = DefaultFloorMask,
             float heightTolerance = DefaultLevelHeightTolerance)
         {
-            if (heightTolerance <= 0f)
+            if (!IsFinite(heightTolerance) || heightTolerance <= 0f)
                 throw new ArgumentOutOfRangeException(nameof(heightTolerance));
 
             var flat = new List<CollisionTriangle>();
@@ -391,23 +411,23 @@ namespace IntelOrca.Biohazard.Mt.Collision
         }
 
         /// <summary>
-        /// Extracts deduplicated 2D wall segments intersecting the player torso height band around <paramref name="y"/>.
+        /// Extracts deduplicated 2D wall segments intersecting the player torso height band around
+        /// <paramref name="y"/> (<c>[y + 10, y + 55]</c>), matching the segment set used by
+        /// <see cref="BuildWalkGrid"/> (default <see cref="PrimaryWallMask"/>, <c>0x1</c>) and
+        /// <see cref="MeasureClearance"/> (pass <see cref="DefaultWallMask"/>, <c>0x5</c>).
         /// </summary>
         public IReadOnlyList<CollisionWallSegment> GetWallSegments(float y, uint wallMask = PrimaryWallMask)
         {
-            var allSegments = ExtractAllWallSegments(wallMask);
-            var filtered = new List<CollisionWallSegment>();
-            for (var i = 0; i < allSegments.Count; i++)
+            var segments = ExtractWallSegments(y, wallMask);
+            var result = new CollisionWallSegment[segments.Count];
+            for (var i = 0; i < segments.Count; i++)
             {
-                var seg = allSegments[i];
-                if (seg.MaxY >= y + 10f && seg.MinY <= y + 55f)
-                {
-                    filtered.Add(new CollisionWallSegment(
-                        seg.Ax, seg.Az, seg.Bx, seg.Bz, seg.Nx, seg.Nz,
-                        seg.LayerMask, seg.MinY, seg.MaxY));
-                }
+                var seg = segments[i];
+                result[i] = new CollisionWallSegment(
+                    seg.Ax, seg.Az, seg.Bx, seg.Bz, seg.Nx, seg.Nz,
+                    seg.LayerMask, seg.MinY, seg.MaxY);
             }
-            return filtered;
+            return result;
         }
 
         /// <summary>
@@ -421,10 +441,12 @@ namespace IntelOrca.Biohazard.Mt.Collision
             uint floorMask = DefaultFloorMask,
             float heightTolerance = DefaultLevelHeightTolerance)
         {
-            if (cellSize <= 0f)
+            if (!IsFinite(cellSize) || cellSize <= 0f)
                 throw new ArgumentOutOfRangeException(nameof(cellSize));
-            if (playerRadius < 0f)
+            if (!IsFinite(playerRadius) || playerRadius < 0f)
                 throw new ArgumentOutOfRangeException(nameof(playerRadius));
+            if (!IsFinite(heightTolerance) || heightTolerance <= 0f)
+                throw new ArgumentOutOfRangeException(nameof(heightTolerance));
 
             var levels = GetFloorLevels(floorMask, heightTolerance);
             ComputeGridDimensions(levels, cellSize, out var originX, out var originZ, out var width, out var depth);
@@ -663,10 +685,31 @@ namespace IntelOrca.Biohazard.Mt.Collision
                 return;
             }
 
-            originX = (float)Math.Floor(minX / cellSize) * cellSize;
-            originZ = (float)Math.Floor(minZ / cellSize) * cellSize;
-            width = Math.Max(1, (int)Math.Ceiling((maxX - originX) / cellSize));
-            depth = Math.Max(1, (int)Math.Ceiling((maxZ - originZ) / cellSize));
+            var originXD = Math.Floor((double)minX / cellSize) * cellSize;
+            var originZD = Math.Floor((double)minZ / cellSize) * cellSize;
+            var spanX = Math.Ceiling(((double)maxX - originXD) / cellSize);
+            var spanZ = Math.Ceiling(((double)maxZ - originZD) / cellSize);
+            if (!IsFinite(originXD) || !IsFinite(originZD) ||
+                !IsFinite(spanX) || !IsFinite(spanZ) ||
+                originXD < -float.MaxValue || originXD > float.MaxValue ||
+                originZD < -float.MaxValue || originZD > float.MaxValue ||
+                spanX > MaxWalkGridDimension || spanZ > MaxWalkGridDimension)
+            {
+                throw new InvalidDataException(
+                    $"Walk grid dimensions ({spanX}x{spanZ}) exceed maximum allowed ({MaxWalkGridDimension} per axis).");
+            }
+
+            originX = (float)originXD;
+            originZ = (float)originZD;
+            width = Math.Max(1, (int)spanX);
+            depth = Math.Max(1, (int)spanZ);
+
+            var levelFactor = Math.Max(1, levels.Count);
+            if ((long)width * depth > MaxWalkGridCells || (long)width * depth * levelFactor > MaxWalkGridCells)
+            {
+                throw new InvalidDataException(
+                    $"Walk grid cell count ({(long)width * depth} x {levelFactor} levels) exceeds maximum allowed ({MaxWalkGridCells}).");
+            }
         }
 
         private List<FloorTriCandidate> CollectStairCandidates()
@@ -1159,6 +1202,12 @@ namespace IntelOrca.Biohazard.Mt.Collision
             return t > 1e-3f && u >= -1e-6f && u <= 1f + 1e-6f;
         }
 
+        private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+        private static bool IsFinite(Vector3 value) => IsFinite(value.X) && IsFinite(value.Y) && IsFinite(value.Z);
+
         private static float Hypot(float x, float y) => (float)Math.Sqrt(x * x + y * y);
 
         private static float Clamp(float value, float min, float max)
@@ -1226,7 +1275,9 @@ namespace IntelOrca.Biohazard.Mt.Collision
                 {
                     var t = Triangles[i];
                     var key = (int)Math.Round(t.AverageY * 2.0);
-                    var area = Math.Max((double)t.AreaXz, 1.0);
+                    var area = (double)t.AreaXz;
+                    if (!IsFinite(area) || area < 1.0)
+                        area = 1.0;
                     buckets.TryGetValue(key, out var cur);
                     buckets[key] = (cur.AreaSum + area, cur.WeightedYSum + area * t.AverageY);
                 }

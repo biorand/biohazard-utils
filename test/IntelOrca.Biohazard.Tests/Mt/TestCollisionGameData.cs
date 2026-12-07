@@ -248,10 +248,23 @@ namespace IntelOrca.Biohazard.Tests.Mt
             AssertMultiFloorWalkable("sh09", -635f, 0f, 700f);
             AssertMultiFloorWalkable("bt02", 0f, 4000f, 4300f);
 
-            // pl05 billiard-table clearance parity (#82)
+            // pl05 billiard-table and #88 tight-spot clearance parity, plus GetWallSegments 2D dedup parity
             var pl05 = LoadFromSceneArc("pl05");
             Assert.Equal(40f, pl05.MeasureClearance(new Vector3(573f, 0f, 425f)));
             Assert.True(pl05.MeasureClearance(new Vector3(481f, 0f, 146f)) >= 85f);
+
+            var pl03 = LoadFromSceneArc("pl03");
+            Assert.Equal(0f, pl03.MeasureClearance(new Vector3(624f, 0f, 678f)));
+
+            var sh14 = LoadFromSceneArc("sh14");
+            Assert.Equal(66.5f, sh14.MeasureClearance(new Vector3(707f, 0f, 423f)));
+
+            var sh19 = LoadFromSceneArc("sh19");
+            Assert.Equal(68.5f, sh19.MeasureClearance(new Vector3(747f, 0f, 197f)));
+
+            var sh05 = LoadFromSceneArc("sh05");
+            Assert.Equal(37.5f, sh05.MeasureClearance(new Vector3(200f, 0f, 80f)));
+            Assert.Equal(96, sh05.GetWallSegments(0f, RoomCollision.DefaultWallMask).Count);
         }
 
         private static void AssertMultiFloorWalkable(string room, params float[] expectedYs)

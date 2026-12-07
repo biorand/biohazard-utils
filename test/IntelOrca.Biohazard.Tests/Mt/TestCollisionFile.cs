@@ -458,6 +458,103 @@ namespace IntelOrca.Biohazard.Tests.Mt
         }
 
         [Fact]
+        public void FromSbc_RejectsInvalidBvhNodeCount()
+        {
+            var builder = new SyntheticSbcBuilder();
+            builder.AddHorizontalQuad(0, 0, 100, 100, 0, RoomCollision.PrimaryWallMask);
+            var valid = builder.Build(bvhNodeCount: 1);
+
+            // nodeCount >= 0x80000000 must throw InvalidDataException (not OverflowException)
+            foreach (var badNodeCount in new uint[] { 0x80000000u, 0xFFFFFFFFu, 2u })
+            {
+                var mutated = (byte[])valid.Clone();
+                BinaryPrimitives.WriteUInt32LittleEndian(mutated.AsSpan(RoomCollision.HeaderSize + 0x30, 4), badNodeCount);
+                Assert.Throws<InvalidDataException>(() => RoomCollision.FromSbc(mutated));
+            }
+
+            // bvhSize that is not a multiple of BvhNodeSize (0x70) must throw InvalidDataException
+            var validBvhSize = BinaryPrimitives.ReadUInt32LittleEndian(valid.AsSpan(0x50, 4));
+            var badBvhSize = validBvhSize + 0x10u;
+            var shifted = new byte[valid.Length + 0x10];
+            Array.Copy(valid, 0, shifted, 0, RoomCollision.HeaderSize + RoomCollision.BvhHeaderSize + (int)validBvhSize);
+            Array.Copy(
+                valid,
+                RoomCollision.HeaderSize + RoomCollision.BvhHeaderSize + (int)validBvhSize,
+                shifted,
+                RoomCollision.HeaderSize + RoomCollision.BvhHeaderSize + (int)badBvhSize,
+                valid.Length - (RoomCollision.HeaderSize + RoomCollision.BvhHeaderSize + (int)validBvhSize));
+            BinaryPrimitives.WriteUInt32LittleEndian(shifted.AsSpan(0x50, 4), badBvhSize);
+            Assert.Throws<InvalidDataException>(() => RoomCollision.FromSbc(shifted));
+        }
+
+        [Fact]
+        public void FromSbc_RejectsNonFiniteFloats()
+        {
+            var builder = new SyntheticSbcBuilder();
+            builder.AddHorizontalQuad(0, 0, 100, 100, 0, RoomCollision.PrimaryWallMask);
+            var valid = builder.Build();
+
+            var bvhSize = BinaryPrimitives.ReadUInt32LittleEndian(valid.AsSpan(0x50, 4));
+            var faceCount = BinaryPrimitives.ReadUInt32LittleEndian(valid.AsSpan(0x18, 4));
+            var facesOffset = RoomCollision.HeaderSize + (int)bvhSize + RoomCollision.BvhHeaderSize;
+            var verticesOffset = facesOffset + (int)faceCount * RoomCollision.FaceStride;
+
+            foreach (var badFloat in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+            {
+                var badBytes = BitConverter.GetBytes(badFloat);
+
+                // Non-finite vertex coordinate
+                var badVert = (byte[])valid.Clone();
+                badBytes.CopyTo(badVert, verticesOffset);
+                Assert.Throws<InvalidDataException>(() => RoomCollision.FromSbc(badVert));
+
+                // Non-finite face normal
+                var badNormal = (byte[])valid.Clone();
+                badBytes.CopyTo(badNormal, facesOffset);
+                Assert.Throws<InvalidDataException>(() => RoomCollision.FromSbc(badNormal));
+
+                // Non-finite header bounds
+                var badHeader = (byte[])valid.Clone();
+                badBytes.CopyTo(badHeader, 0x30);
+                Assert.Throws<InvalidDataException>(() => RoomCollision.FromSbc(badHeader));
+            }
+        }
+
+        [Fact]
+        public void BuildWalkGrid_RejectsOversizedGrid()
+        {
+            foreach (var hugeCoord in new[] { 1e6f, 1e30f })
+            {
+                var builder = new SyntheticSbcBuilder();
+                builder.AddHorizontalQuad(0, 0, hugeCoord, 200f, 0f, RoomCollision.PrimaryWallMask, facingUp: true);
+                var col = RoomCollision.FromSbc(builder.Build());
+                Assert.Throws<InvalidDataException>(() => col.BuildWalkGrid());
+            }
+
+            var smallBuilder = new SyntheticSbcBuilder();
+            smallBuilder.AddHorizontalQuad(0, 0, 100, 100, 0f, RoomCollision.PrimaryWallMask, facingUp: true);
+            var smallCol = RoomCollision.FromSbc(smallBuilder.Build());
+            Assert.Throws<ArgumentOutOfRangeException>(() => smallCol.BuildWalkGrid(cellSize: float.NaN));
+            Assert.Throws<ArgumentOutOfRangeException>(() => smallCol.BuildWalkGrid(cellSize: float.PositiveInfinity));
+            Assert.Throws<ArgumentOutOfRangeException>(() => smallCol.BuildWalkGrid(playerRadius: float.NaN));
+            Assert.Throws<ArgumentOutOfRangeException>(() => smallCol.BuildWalkGrid(playerRadius: float.PositiveInfinity));
+        }
+
+        [Fact]
+        public void GetWallSegments_Deduplicates2DSegments()
+        {
+            var builder = new SyntheticSbcBuilder();
+            builder.AddHorizontalQuad(0, 0, 200, 200, 0f, RoomCollision.PrimaryWallMask, facingUp: true);
+            // Two vertically stacked walls on the exact same XZ segment & normal intersecting [10..55]
+            builder.AddVerticalWall(50, 50, 150, 50, 0f, 30f, RoomCollision.PrimaryWallMask);
+            builder.AddVerticalWall(50, 50, 150, 50, 30f, 100f, RoomCollision.EnemyWallMask);
+
+            var col = RoomCollision.FromSbc(builder.Build());
+            Assert.Single(col.GetWallSegments(0f, RoomCollision.PrimaryWallMask));
+            Assert.Single(col.GetWallSegments(0f, RoomCollision.DefaultWallMask));
+        }
+
+        [Fact]
         public void MeasureClearance_MatchesExpectedDiskRadius()
         {
             var builder = new SyntheticSbcBuilder();
