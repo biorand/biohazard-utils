@@ -51,6 +51,37 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public const byte QueenLeech = 0x46;
         public const byte QueenLeech2 = 0x47;
 
+        // Internal / parent-spawned sub-unit classes (never placed directly in .loc2)
+        /// <summary>
+        /// Captive Rebecca spawned dynamically by Centurion (<see cref="Centurion"/>).
+        /// </summary>
+        public const byte CaptiveRebecca = 0x3B;
+
+        /// <summary>
+        /// Centurion sub-class / motion helper. <c>em3e.arc</c> has no <c>.mod</c> model; never spawn standalone.
+        /// </summary>
+        public const byte CenturionHelper = 0x3E;
+
+        /// <summary>
+        /// Leech unit spawned dynamically by Mimicry Marcus (<see cref="MimicryMarcus"/>).
+        /// </summary>
+        public const byte MimicryLeech = 0x41;
+
+        /// <summary>
+        /// Secondary leech sub-unit (not placed in <c>loctbl</c>).
+        /// </summary>
+        public const byte SecondaryLeech = 0x42;
+
+        /// <summary>
+        /// Companion / disguise body spawned dynamically by Mimicry Marcus (<see cref="MimicryMarcus"/>).
+        /// </summary>
+        public const byte MimicryCompanion = 0x44;
+
+        /// <summary>
+        /// Small leech cluster spawned dynamically by Mimicry Marcus (<see cref="MimicryMarcus"/>).
+        /// </summary>
+        public const byte LeechCluster = 0x45;
+
         // Other
         /// <summary>
         /// Fixed room objects such as typewriters and obstacles, only in the <c>locfix</c> tables (and one in <c>loctbl0400</c>).
@@ -83,9 +114,36 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         };
 
         /// <summary>
+        /// The 6 internal or parent-spawned enemy classes that must never be placed directly in <c>.loc2</c>.
+        /// </summary>
+        public static IReadOnlyList<byte> InternalEnemies { get; } = new byte[]
+        {
+            CaptiveRebecca, CenturionHelper, MimicryLeech, SecondaryLeech, MimicryCompanion, LeechCluster,
+        };
+
+        /// <summary>
         /// True for one of the <see cref="Enemies"/>.
         /// </summary>
         public static bool IsEnemy(byte entityType) => IsZombie(entityType) || IsCreature(entityType) || IsBoss(entityType);
+
+        /// <summary>
+        /// True for one of the <see cref="InternalEnemies"/>.
+        /// </summary>
+        public static bool IsInternalEnemy(byte entityType)
+        {
+            switch (entityType)
+            {
+                case CaptiveRebecca:
+                case CenturionHelper:
+                case MimicryLeech:
+                case SecondaryLeech:
+                case MimicryCompanion:
+                case LeechCluster:
+                    return true;
+                default:
+                    return false;
+            }
+        }
 
         public static bool IsCreature(byte entityType)
         {
@@ -190,6 +248,12 @@ namespace IntelOrca.Biohazard.Mt.Arrange
                 case InfectedBat: return "Infected Bat";
                 case QueenLeech: return "Queen Leech";
                 case QueenLeech2: return "Queen Leech (second form)";
+                case CaptiveRebecca: return "Captive Rebecca";
+                case CenturionHelper: return "Centurion (motion helper)";
+                case MimicryLeech: return "Leech (Mimicry Marcus)";
+                case SecondaryLeech: return "Leech (secondary)";
+                case MimicryCompanion: return "Mimicry Marcus (companion)";
+                case LeechCluster: return "Leech cluster";
                 case Obstacle: return "Obstacle";
                 case Item: return "Item";
                 case ScriptItem: return "Script item";

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace IntelOrca.Biohazard.Mt.Arrange
 {
     /// <summary>
@@ -14,6 +16,12 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public const string Easy = @"arrange\loctbl0000";
         public const string Normal = @"arrange\loctbl0100";
         public const string Hard = @"arrange\loctbl0200";
+
+        /// <summary>
+        /// All three main story difficulty tables (<see cref="Easy"/>, <see cref="Normal"/>, <see cref="Hard"/>).
+        /// Shipped campaign enemy placements are identical across all three, so enemy edits should patch all three.
+        /// </summary>
+        public static IReadOnlyList<string> Campaign { get; } = new[] { Easy, Normal, Hard };
 
         /// <summary>
         /// Fixed obstacles, loaded next to the table of every story and Leech Hunter mode.
