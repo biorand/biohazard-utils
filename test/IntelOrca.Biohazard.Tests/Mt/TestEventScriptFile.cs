@@ -1,0 +1,557 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using IntelOrca.Biohazard.Mt.EventScript;
+using Xunit;
+
+namespace IntelOrca.Biohazard.Tests.Mt
+{
+    public class TestEventScriptFile
+    {
+        private static void WriteU16(List<byte> buf, ushort value)
+        {
+            Span<byte> tmp = stackalloc byte[2];
+            BinaryPrimitives.WriteUInt16BigEndian(tmp, value);
+            buf.Add(tmp[0]);
+            buf.Add(tmp[1]);
+        }
+
+        private static void WriteI16(List<byte> buf, short value)
+        {
+            Span<byte> tmp = stackalloc byte[2];
+            BinaryPrimitives.WriteInt16BigEndian(tmp, value);
+            buf.Add(tmp[0]);
+            buf.Add(tmp[1]);
+        }
+
+        private static void WriteU32(List<byte> buf, uint value)
+        {
+            Span<byte> tmp = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(tmp, value);
+            for (var i = 0; i < 4; i++)
+                buf.Add(tmp[i]);
+        }
+
+        private static void WriteI32(List<byte> buf, int value)
+        {
+            Span<byte> tmp = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(tmp, value);
+            for (var i = 0; i < 4; i++)
+                buf.Add(tmp[i]);
+        }
+
+        private static void WriteTrigger(byte[] data, int index, uint cond, uint offset, uint p1, uint p2)
+        {
+            var span = data.AsSpan(16 + index * 16, 16);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(0), cond);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(4), offset);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(8), p1);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(12), p2);
+        }
+
+        private static void PatchU16(byte[] data, int offset, ushort value)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(offset), value);
+        }
+
+        private static void PatchU32(byte[] data, int offset, uint value)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(offset), value);
+        }
+
+        /// <summary>
+        /// Hand-assembles a synthetic big-endian .bes2 script independent of EventScriptFile.Builder:
+        /// 3 triggers (including one disabled) and instructions covering all major operand encodings,
+        /// branches, doors, items, flags, and float bit patterns.
+        /// </summary>
+        private static byte[] CreateSyntheticBes2()
+        {
+            const int triggerCount = 3;
+            var bytecodeStart = 16 + triggerCount * 16; // 0x40
+            var buf = new List<byte>(new byte[bytecodeStart]);
+
+            // Instruction offsets
+            var offResFlag = buf.Count; // 0x40: ResFlag(Fn=113) -> 4 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.ResFlag);
+            WriteU16(buf, 113);
+
+            var offJe = buf.Count; // 0x44: je(U2 -> exit) -> 4 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.je);
+            WriteU16(buf, 0);
+
+            var offCmpReg = buf.Count; // 0x48: CmpRegImm(Rn=1, S4=-5) -> 7 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.CmpRegImm);
+            buf.Add(1);
+            WriteI32(buf, -5);
+
+            var offSetTimer = buf.Count; // 0x4F: SetDeltaTimer(F4=2.5f) -> 6 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.SetDeltaTimer);
+            WriteI32(buf, 0x40200000); // 2.5f
+
+            var offCheckTimer = buf.Count; // 0x55: CheckDeltaTimer(F4=-0.0f) -> 6 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.CheckDeltaTimer);
+            WriteU32(buf, 0x80000000); // -0.0f
+
+            var offDoor = buf.Count; // 0x5B: door(12, 2, 4, 1) -> 9 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.door);
+            WriteU16(buf, 12);
+            buf.Add(2);
+            WriteU16(buf, 4);
+            WriteU16(buf, 1);
+
+            var offDoorCam = buf.Count; // 0x64: door_camera(17, 1, 5, 0, 4) -> 11 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.door_camera);
+            WriteU16(buf, 17);
+            buf.Add(1);
+            WriteU16(buf, 5);
+            WriteU16(buf, 0);
+            WriteU16(buf, 4);
+
+            var offItemGet = buf.Count; // 0x6F: item_get(66, -1) -> 6 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.item_get);
+            WriteU16(buf, 66);
+            WriteI16(buf, -1);
+
+            var offFlagSet = buf.Count; // 0x75: FlagSet(55, 1) -> 5 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.FlagSet);
+            WriteU16(buf, 55);
+            buf.Add(1);
+
+            var offLocalFlag = buf.Count; // 0x7A: SetLocalFlag(2, 1) -> 4 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.SetLocalFlag);
+            buf.Add(2);
+            buf.Add(1);
+
+            var offWaitMovie = buf.Count; // 0x7E: wait_movie(-> exit, 30) -> 6 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.wait_movie);
+            WriteU16(buf, 0);
+            WriteU16(buf, 30);
+
+            var offGosub = buf.Count; // 0x84: gosub(-> ret) -> 4 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.gosub);
+            WriteU16(buf, 0);
+
+            var offGosubZero = buf.Count; // 0x88: gosub(0) -> 4 bytes (like sh0e.bes2)
+            WriteU16(buf, (ushort)EventScriptOpcode.gosub);
+            WriteU16(buf, 0);
+
+            var offEventExec = buf.Count; // 0x8C: EventExec(U4 -> ret) -> 6 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.EventExec);
+            WriteU32(buf, 0);
+
+            var offExit = buf.Count; // 0x92: exit -> 2 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.exit);
+
+            var offSub = buf.Count; // 0x94: nop -> 2 bytes (unreferenced block spacer)
+            WriteU16(buf, (ushort)EventScriptOpcode.nop);
+
+            var offRet = buf.Count; // 0x96: ret -> 2 bytes
+            WriteU16(buf, (ushort)EventScriptOpcode.ret);
+
+            var bytes = buf.ToArray();
+            PatchU32(bytes, 0, triggerCount);
+            WriteTrigger(bytes, 0, EventScriptConditionType.RoomInit, (uint)offResFlag, 0, 0);
+            WriteTrigger(bytes, 1, EventScriptConditionType.DoorInteract, (uint)offDoor, 3, 0x20000);
+            WriteTrigger(bytes, 2, EventScriptConditionType.ExamineZone, 0, 5, 0);
+
+            PatchU16(bytes, offJe + 2, (ushort)offExit);
+            PatchU16(bytes, offWaitMovie + 2, (ushort)offExit);
+            PatchU16(bytes, offGosub + 2, (ushort)offRet);
+            PatchU32(bytes, offEventExec + 2, (uint)offRet);
+
+            return bytes;
+        }
+
+        [Fact]
+        public void Read_Synthetic()
+        {
+            var raw = CreateSyntheticBes2();
+            var file = new EventScriptFile(raw);
+
+            Assert.Equal(64, file.BytecodeOffset);
+            Assert.Equal(3, file.Triggers.Count);
+            Assert.Equal(17, file.Instructions.Count);
+            Assert.All(file.HeaderPadding.ToArray(), b => Assert.Equal(0, b));
+
+            // Triggers
+            Assert.Equal(EventScriptConditionType.RoomInit, file.Triggers[0].ConditionType);
+            Assert.Equal(0x40u, file.Triggers[0].CodeOffset);
+            Assert.False(file.Triggers[0].IsDisabled);
+
+            Assert.Equal(EventScriptConditionType.DoorInteract, file.Triggers[1].ConditionType);
+            Assert.Equal(3u, file.Triggers[1].Param1);
+            Assert.Equal(0x20000u, file.Triggers[1].Param2);
+
+            Assert.True(file.Triggers[2].IsDisabled);
+            Assert.Equal(5u, file.Triggers[2].Param1);
+
+            // Instructions & typed operand reads
+            var resFlag = file.Instructions[0];
+            Assert.Equal(EventScriptOpcode.ResFlag, resFlag.Opcode);
+            Assert.Equal(0x40, resFlag.Offset);
+            Assert.Equal(113, resFlag.FlagId);
+            Assert.Equal((ushort)113, resFlag.GetUInt16(0));
+
+            var je = file.Instructions[1];
+            Assert.True(je.HasBranchTarget);
+            Assert.Equal((uint)file.Instructions[14].Offset, je.BranchTargetOffset);
+
+            var cmp = file.Instructions[2];
+            Assert.Equal((byte)1, cmp.GetByte(0));
+            Assert.Equal(-5, cmp.GetInt32(1));
+            Assert.Equal(4, cmp.GetOperandBytes(1).Length);
+
+            var setTimer = file.Instructions[3];
+            Assert.Equal(EventScriptOpcode.SetDeltaTimer, setTimer.Opcode);
+            Assert.Equal(2.5f, setTimer.GetSingle(0));
+            Assert.Equal(2.5f, setTimer.GetOperandValue(0));
+
+            var checkTimer = file.Instructions[4];
+            Assert.Equal(EventScriptOpcode.CheckDeltaTimer, checkTimer.Opcode);
+            Assert.Equal(unchecked((int)0x80000000), checkTimer.GetSingleBits(0));
+
+            var door = file.Instructions[5];
+            Assert.True(door.IsDoor);
+            Assert.Equal(12, door.TargetRoomId);
+            Assert.Equal(2, door.TargetEntry);
+            Assert.Equal(4, door.DoorModelId);
+            Assert.Equal(1, door.DoorDirection);
+
+            var doorCam = file.Instructions[6];
+            Assert.True(doorCam.IsDoor);
+            Assert.Equal(17, doorCam.TargetRoomId);
+            Assert.Equal(4, doorCam.CameraCut);
+
+            var itemGet = file.Instructions[7];
+            Assert.True(itemGet.HasItemId);
+            Assert.True(itemGet.HasItemCount);
+            Assert.Equal(66, itemGet.ItemId);
+            Assert.Equal((short)-1, itemGet.ItemCount);
+
+            var flagSet = file.Instructions[8];
+            Assert.True(flagSet.HasFlagId);
+            Assert.True(flagSet.HasFlagValue);
+            Assert.Equal(55, flagSet.FlagId);
+            Assert.Equal(1, flagSet.FlagValue);
+
+            var localFlag = file.Instructions[9];
+            Assert.True(localFlag.HasFlagId);
+            Assert.True(localFlag.HasFlagValue);
+            Assert.Equal(2, localFlag.FlagId);
+            Assert.Equal(1, localFlag.FlagValue);
+
+            var gosubZero = file.Instructions[12];
+            Assert.Equal(0u, gosubZero.BranchTargetOffset);
+
+            var eventExec = file.Instructions[13];
+            Assert.Equal((uint)file.Instructions[16].Offset, eventExec.BranchTargetOffset);
+
+            // Offset lookups
+            Assert.Equal(5, file.IndexOfInstructionAtOffset(door.Offset));
+            Assert.Equal(-1, file.IndexOfInstructionAtOffset(door.Offset + 1));
+            Assert.True(file.TryGetInstructionAtOffset(door.Offset, out var foundDoor));
+            Assert.Equal(EventScriptOpcode.door, foundDoor.Opcode);
+            Assert.False(file.TryGetInstructionAtOffset(0x1234, out _));
+        }
+
+        [Fact]
+        public void RoundTrip_Synthetic_ByteIdentical()
+        {
+            var original = CreateSyntheticBes2();
+            var rebuilt = new EventScriptFile(original).ToBuilder().ToEventScriptFile();
+            Assert.Equal(original, rebuilt.Data.ToArray());
+        }
+
+        [Fact]
+        public void RoundTrip_KeepsNegativeZeroAndNaNPayloads()
+        {
+            var original = CreateSyntheticBes2();
+            var file = new EventScriptFile(original);
+
+            // Replace SetDeltaTimer float (offset 0x4F + 2) with unusual NaN payload 0x7FC12345
+            var timerOffset = file.Instructions[3].Offset + 2;
+            BinaryPrimitives.WriteInt32BigEndian(original.AsSpan(timerOffset), 0x7FC12345);
+
+            // CheckDeltaTimer already holds -0.0f (0x80000000); edit an unrelated instruction
+            var builder = new EventScriptFile(original).ToBuilder();
+            builder.Instructions[8].FlagValue = 1; // already 1
+            var rebuilt = builder.ToEventScriptFile();
+
+            Assert.Equal(original, rebuilt.Data.ToArray());
+            Assert.Equal(0x7FC12345, rebuilt.Instructions[3].GetSingleBits(0));
+            Assert.Equal(unchecked((int)0x80000000), rebuilt.Instructions[4].GetSingleBits(0));
+        }
+
+        [Fact]
+        public void Edit_DoorItemAndFlag_InPlace()
+        {
+            var before = CreateSyntheticBes2();
+            var builder = new EventScriptFile(before).ToBuilder();
+
+            var door = builder.Instructions[5];
+            door.TargetRoomId = 36;
+            door.TargetEntry = 7;
+
+            var item = builder.Instructions[7];
+            item.ItemId = 104;
+            item.ItemCount = 2;
+
+            var flag = builder.Instructions[8];
+            flag.FlagId = 200;
+            flag.FlagValue = 0;
+
+            var rebuilt = builder.ToEventScriptFile();
+            var after = rebuilt.Data.ToArray();
+            Assert.Equal(before.Length, after.Length);
+
+            Assert.Equal(36, rebuilt.Instructions[5].TargetRoomId);
+            Assert.Equal(7, rebuilt.Instructions[5].TargetEntry);
+            Assert.Equal(104, rebuilt.Instructions[7].ItemId);
+            Assert.Equal(2, rebuilt.Instructions[7].ItemCount);
+            Assert.Equal(200, rebuilt.Instructions[8].FlagId);
+            Assert.Equal(0, rebuilt.Instructions[8].FlagValue);
+
+            var changed = Enumerable.Range(0, before.Length).Where(i => before[i] != after[i]).ToArray();
+            var doorOff = rebuilt.Instructions[5].Offset;
+            var itemOff = rebuilt.Instructions[7].Offset;
+            var flagOff = rebuilt.Instructions[8].Offset;
+            Assert.Equal(
+                new[]
+                {
+                    doorOff + 3, // room id low byte (12 -> 36)
+                    doorOff + 4, // entry (2 -> 7)
+                    itemOff + 3, // item id low byte (66 -> 104)
+                    itemOff + 4, itemOff + 5, // count (-1 -> 2)
+                    flagOff + 3, // flag id low byte (55 -> 200)
+                    flagOff + 4, // flag value (1 -> 0)
+                },
+                changed);
+        }
+
+        [Fact]
+        public void InsertRemoveInstructionsAndTriggers_RelocatesAllOffsets()
+        {
+            var original = CreateSyntheticBes2();
+            var file = new EventScriptFile(original);
+            var builder = file.ToBuilder();
+
+            var resFlag = builder.Instructions[0];
+            var door = builder.Instructions[5];
+            var exit = builder.Instructions[14];
+            var nop = builder.Instructions[15];
+            var ret = builder.Instructions[16];
+
+            // Insert a trigger at index 0 (+16 bytes to all code offsets)
+            var insertedFlag = EventScriptBuilderInstruction.CreateFlagSet(99, 1);
+            builder.Triggers.Insert(0, new EventScriptBuilderTrigger(EventScriptConditionType.ContinuousCheck, insertedFlag, 1, 2));
+
+            // Insert instruction at start of bytecode (+5 bytes) and remove unreferenced nop (-2 bytes before ret)
+            builder.Instructions.Insert(0, insertedFlag);
+            Assert.True(builder.Instructions.Remove(nop));
+
+            var rebuilt = builder.ToEventScriptFile();
+            Assert.Equal(4, rebuilt.Triggers.Count);
+            Assert.Equal(original.Length + 16 + 5 - 2, rebuilt.Data.Length);
+
+            var offsets = builder.ComputeInstructionOffsets();
+            Assert.Equal((uint)offsets[insertedFlag], rebuilt.Triggers[0].CodeOffset);
+            Assert.Equal((uint)offsets[resFlag], rebuilt.Triggers[1].CodeOffset);
+            Assert.Equal((uint)offsets[door], rebuilt.Triggers[2].CodeOffset);
+            Assert.True(rebuilt.Triggers[3].IsDisabled);
+
+            // Relocated branches
+            var rebuiltExitOff = (uint)offsets[exit];
+            var rebuiltRetOff = (uint)offsets[ret];
+            Assert.Equal(rebuiltExitOff, rebuilt.Instructions[2].BranchTargetOffset); // je
+            Assert.Equal(rebuiltExitOff, rebuilt.Instructions[11].BranchTargetOffset); // wait_movie
+            Assert.Equal(rebuiltRetOff, rebuilt.Instructions[12].BranchTargetOffset); // gosub
+            Assert.Equal(0u, rebuilt.Instructions[13].BranchTargetOffset); // gosub 0 stays 0
+            Assert.Equal(rebuiltRetOff, rebuilt.Instructions[14].BranchTargetOffset); // EventExec
+
+            // Builder state is isolated from previously parsed and built files
+            insertedFlag.FlagId = 1;
+            builder.Instructions.Clear();
+            builder.Triggers.Clear();
+            Assert.Equal(original, file.Data.ToArray());
+            Assert.Equal(99, rebuilt.Instructions[0].FlagId);
+        }
+
+        [Fact]
+        public void Build_FromScratch()
+        {
+            var builder = new EventScriptFile.Builder();
+            var start = EventScriptBuilderInstruction.CreateResFlag(10);
+            var end = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            var branch = EventScriptBuilderInstruction.CreateBranch(EventScriptOpcode.je, end);
+            var door = EventScriptBuilderInstruction.CreateDoor(5, 1, 3, 0);
+            var doorCam = EventScriptBuilderInstruction.CreateDoorCamera(6, 2, 4, 1, 7);
+            var doorNoFade = EventScriptBuilderInstruction.CreateDoorNoFadeOut(14, 1, 0, 0);
+            var itemGet = EventScriptBuilderInstruction.CreateItemGet(43, 1);
+            var itemCheck = EventScriptBuilderInstruction.CreateItemCheck(104);
+            var itemSub = EventScriptBuilderInstruction.CreateItemSub(43, 1);
+            var keyCheck = EventScriptBuilderInstruction.CreateKeyCheck(65);
+            var flagSet = EventScriptBuilderInstruction.CreateFlagSet(11, 1);
+            var createGeneric = EventScriptBuilderInstruction.Create(EventScriptOpcode.UseKey, 108);
+
+            builder.Instructions.AddRange(new[]
+            {
+                start, branch, door, doorCam, doorNoFade, itemGet, itemCheck, itemSub, keyCheck, flagSet, createGeneric, end,
+            });
+            builder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.RoomInit, start));
+            builder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.DoorInteract, door, 2, 0));
+
+            var file = builder.ToEventScriptFile();
+            Assert.Equal(2, file.Triggers.Count);
+            Assert.Equal(12, file.Instructions.Count);
+            Assert.Equal((uint)file.BytecodeOffset, file.Triggers[0].CodeOffset);
+            Assert.Equal((uint)file.Instructions[2].Offset, file.Triggers[1].CodeOffset);
+            Assert.Equal((uint)file.Instructions[11].Offset, file.Instructions[1].BranchTargetOffset);
+            Assert.Equal(108, file.Instructions[10].ItemId);
+            Assert.Equal(7, file.Instructions[3].CameraCut);
+            Assert.Equal(EventScriptOpcode.door_no_fade_out, file.Instructions[4].Opcode);
+        }
+
+        [Fact]
+        public void Disassemble_Synthetic()
+        {
+            var file = new EventScriptFile(CreateSyntheticBes2());
+            var text = file.Disassemble();
+
+            Assert.Contains("; Triggers (3)", text);
+            Assert.Contains("T00: cond=18 (RoomInit) offset=L_0040 (0x0040) p1=0 p2=0", text);
+            Assert.Contains("T01: cond=31 (DoorInteract) offset=L_005B (0x005B) p1=3 p2=131072 (0x00020000)", text);
+            Assert.Contains("T02: cond=2 (ExamineZone) offset=<disabled> p1=5 p2=0", text);
+            Assert.Contains("L_0040: ; T00: RoomInit (cond=18, p1=0, p2=0)", text);
+            Assert.Contains("0x0040: ResFlag flag[113]", text);
+            Assert.Contains("0x0044: je L_0092", text);
+            Assert.Contains("0x0048: CmpRegImm r1, -5", text);
+            Assert.Contains("0x004F: SetDeltaTimer 2.5", text);
+            Assert.Contains("0x0055: CheckDeltaTimer -0", text);
+            Assert.Contains("0x005B: door room=12, entry=2, model=4, dir=1", text);
+            Assert.Contains("0x0064: door_camera room=17, entry=1, model=5, dir=0, cut=4", text);
+            Assert.Contains("0x0088: gosub 0x0000", text);
+            Assert.Contains("0x008C: EventExec L_0096", text);
+
+            var noOffsets = file.Disassemble(new EventScriptDisassembleOptions
+            {
+                IncludeOffsets = false,
+                IncludeRawBytes = true,
+                IncludeTriggers = false,
+            });
+            Assert.DoesNotContain("; Triggers", noOffsets);
+            Assert.DoesNotContain("0x0040:", noOffsets);
+            Assert.Contains("[00 14 00 71] ResFlag flag[113]", noOffsets);
+        }
+
+        [Fact]
+        public void OpcodeTable_Integrity()
+        {
+            Assert.Equal(314, EventScriptOpcodes.Count);
+            Assert.Equal(314, EventScriptOpcodes.All.Count);
+            for (var i = 0; i < EventScriptOpcodes.All.Count; i++)
+            {
+                var info = EventScriptOpcodes.All[i];
+                Assert.Equal((ushort)i, info.Id);
+                Assert.Same(info, EventScriptOpcodes.FromName(info.Name));
+            }
+
+            Assert.Null(EventScriptOpcodes.TryGetInfo(314));
+            Assert.Null(EventScriptOpcodes.FromName("does_not_exist"));
+
+            // Case-sensitive pair in re0hd.exe 0xCD57D8
+            var upper = EventScriptOpcodes.FromName("NotOnSomeBody");
+            var lower = EventScriptOpcodes.FromName("NotOnSomebody");
+            Assert.NotNull(upper);
+            Assert.NotNull(lower);
+            Assert.Equal(0x0B6, upper!.Id);
+            Assert.Equal(0x0BA, lower!.Id);
+
+            // Tail opcodes added beyond 312
+            Assert.Equal(0x138, EventScriptOpcodes.FromName("SetDeltaTimer")!.Id);
+            Assert.Equal(0x139, EventScriptOpcodes.FromName("CheckDeltaTimer")!.Id);
+
+            Assert.Equal("DoorInteract", EventScriptConditionType.GetName(EventScriptConditionType.DoorInteract));
+            Assert.Null(EventScriptConditionType.GetName(99));
+        }
+
+        [Fact]
+        public void Builder_Validation_Throws()
+        {
+            var builder = new EventScriptFile.Builder();
+            var orphan = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            var jmp = EventScriptBuilderInstruction.CreateBranch(EventScriptOpcode.jmp, orphan);
+            builder.Instructions.Add(jmp);
+            Assert.Throws<InvalidOperationException>(() => builder.ToEventScriptFile());
+
+            // Fix jmp, break trigger
+            builder.Instructions.Add(orphan);
+            var removed = new EventScriptBuilderInstruction(EventScriptOpcode.nop);
+            builder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.RoomInit, removed));
+            Assert.Throws<InvalidOperationException>(() => builder.ToEventScriptFile());
+            builder.Triggers.Clear();
+
+            // Duplicate instruction instance
+            builder.Instructions.Add(orphan);
+            Assert.Throws<InvalidOperationException>(() => builder.ToEventScriptFile());
+
+            // BranchTarget on non-branch opcode
+            var nop = new EventScriptBuilderInstruction(EventScriptOpcode.nop);
+            Assert.Throws<InvalidOperationException>(() => nop.BranchTarget = orphan);
+
+            // Mismatched convenience properties
+            Assert.Throws<InvalidOperationException>(() => _ = nop.TargetRoomId);
+            Assert.Throws<InvalidOperationException>(() => _ = nop.ItemId);
+            Assert.Throws<InvalidOperationException>(() => _ = nop.FlagId);
+
+            var door = EventScriptBuilderInstruction.CreateDoor(1, 0, 1, 0);
+            Assert.Throws<InvalidOperationException>(() => _ = door.CameraCut);
+
+            var localFlag = new EventScriptBuilderInstruction(EventScriptOpcode.SetLocalFlag);
+            Assert.Throws<ArgumentOutOfRangeException>(() => localFlag.FlagId = 256);
+
+            // U2 branch target > 65535
+            var hugeBuilder = new EventScriptFile.Builder();
+            var hugeEnd = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            hugeBuilder.Instructions.Add(EventScriptBuilderInstruction.CreateBranch(EventScriptOpcode.jmp, hugeEnd));
+            for (var i = 0; i < 40000; i++)
+                hugeBuilder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.nop));
+            hugeBuilder.Instructions.Add(hugeEnd);
+            Assert.Throws<InvalidOperationException>(() => hugeBuilder.ToEventScriptFile());
+        }
+
+        [Fact]
+        public void Read_Invalid_Throws()
+        {
+            var valid = CreateSyntheticBes2();
+
+            // Too short (< 16 bytes)
+            Assert.Throws<InvalidDataException>(() => new EventScriptFile(valid.AsMemory(0, 15)));
+
+            // Huge trigger count
+            var hugeTriggers = (byte[])valid.Clone();
+            PatchU32(hugeTriggers, 0, uint.MaxValue);
+            Assert.Throws<InvalidDataException>(() => new EventScriptFile(hugeTriggers));
+
+            // Trigger offset out of bounds
+            var badTriggerOff = (byte[])valid.Clone();
+            PatchU32(badTriggerOff, 16 + 4, (uint)valid.Length + 4);
+            Assert.Throws<InvalidDataException>(() => new EventScriptFile(badTriggerOff));
+
+            // Trigger offset points mid-instruction
+            var midTriggerOff = (byte[])valid.Clone();
+            PatchU32(midTriggerOff, 16 + 4, 0x41);
+            Assert.Throws<InvalidDataException>(() => new EventScriptFile(midTriggerOff));
+
+            // Unknown opcode
+            var unknownOp = (byte[])valid.Clone();
+            PatchU16(unknownOp, 0x40, 0x013A);
+            Assert.Throws<InvalidDataException>(() => new EventScriptFile(unknownOp));
+
+            // Trailing truncated byte
+            var trailingByte = valid.Concat(new byte[] { 0x00 }).ToArray();
+            Assert.Throws<InvalidDataException>(() => new EventScriptFile(trailingByte));
+        }
+    }
+}
