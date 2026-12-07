@@ -447,6 +447,22 @@ namespace IntelOrca.Biohazard.Tests.Mt
         }
 
         [Fact]
+        public void Disassemble_EnemyDeathTypeAllTrigger_FormatsNameAndHexEntityType()
+        {
+            var builder = new EventScriptFile.Builder();
+            var exit = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            builder.Instructions.Add(exit);
+            builder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.EnemyDeathTypeAll, exit, 0x2F, 0));
+
+            var file = new EventScriptFile(builder.ToEventScriptFile().Data.ToArray());
+            Assert.Contains("EnemyDeathTypeAll (25)", file.Triggers[0].ToString());
+
+            var text = file.Disassemble();
+            Assert.Contains("T00: cond=25 (EnemyDeathTypeAll) offset=L_0020 (0x0020) p1=47 (0x2F) p2=0", text);
+            Assert.Contains("L_0020: ; T00: EnemyDeathTypeAll (cond=25, p1=47, p2=0)", text);
+        }
+
+        [Fact]
         public void OpcodeTable_Integrity()
         {
             Assert.Equal(314, EventScriptOpcodes.Count);
@@ -474,6 +490,8 @@ namespace IntelOrca.Biohazard.Tests.Mt
             Assert.Equal(0x139, EventScriptOpcodes.FromName("CheckDeltaTimer")!.Id);
 
             Assert.Equal("DoorInteract", EventScriptConditionType.GetName(EventScriptConditionType.DoorInteract));
+            Assert.Equal(25u, EventScriptConditionType.EnemyDeathTypeAll);
+            Assert.Equal("EnemyDeathTypeAll", EventScriptConditionType.GetName(EventScriptConditionType.EnemyDeathTypeAll));
             Assert.Null(EventScriptConditionType.GetName(99));
         }
 

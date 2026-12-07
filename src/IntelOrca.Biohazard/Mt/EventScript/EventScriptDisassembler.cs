@@ -133,7 +133,7 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 index,
                 condPart,
                 offsetPart,
-                FormatTriggerParam("p1", trigger.Param1),
+                FormatTriggerParam("p1", trigger.Param1, hexByte: trigger.ConditionType == EventScriptConditionType.EnemyDeathTypeAll),
                 FormatTriggerParam("p2", trigger.Param2));
         }
 
@@ -321,11 +321,13 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             return string.Format(CultureInfo.InvariantCulture, "L_{0:X4}", offset);
         }
 
-        private static string FormatTriggerParam(string name, uint value)
+        private static string FormatTriggerParam(string name, uint value, bool hexByte = false)
         {
-            return value > 0xFFFF
-                ? string.Format(CultureInfo.InvariantCulture, "{0}={1} (0x{1:X8})", name, value)
-                : string.Format(CultureInfo.InvariantCulture, "{0}={1}", name, value);
+            if (value > 0xFFFF)
+                return string.Format(CultureInfo.InvariantCulture, "{0}={1} (0x{1:X8})", name, value);
+            if (hexByte && value <= 0xFF)
+                return string.Format(CultureInfo.InvariantCulture, "{0}={1} (0x{1:X2})", name, value);
+            return string.Format(CultureInfo.InvariantCulture, "{0}={1}", name, value);
         }
 
         private static void AppendHexBytes(TextWriter writer, ReadOnlySpan<byte> bytes)

@@ -18,6 +18,14 @@ namespace IntelOrca.Biohazard.Mt.EventScript
         public const uint ContinuousCheck = 12;
         public const uint EitherInZone = 14;
         public const uint RoomInit = 18;
+
+        /// <summary>
+        /// Fires when all enemies of entity type <see cref="EventScriptTrigger.Param1"/>
+        /// (sub-id <see cref="EventScriptTrigger.Param2"/>) in the room are dead
+        /// (<c>0x00D97368[25] = 0x00565DF0</c>).
+        /// </summary>
+        public const uint EnemyDeathTypeAll = 25;
+
         public const uint DirectUseItem = 30;
         public const uint DoorInteract = 31;
         public const uint CameraCut = 35;
@@ -38,6 +46,7 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 case ContinuousCheck: return "ContinuousCheck";
                 case EitherInZone: return "EitherInZone";
                 case RoomInit: return "RoomInit";
+                case EnemyDeathTypeAll: return "EnemyDeathTypeAll";
                 case DirectUseItem: return "DirectUseItem";
                 case DoorInteract: return "DoorInteract";
                 case CameraCut: return "CameraCut";

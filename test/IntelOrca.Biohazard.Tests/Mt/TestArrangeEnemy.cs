@@ -510,5 +510,93 @@ namespace IntelOrca.Biohazard.Tests.Mt
 
             Assert.Equal(new[] { LocTbl.Easy, LocTbl.Normal, LocTbl.Hard }, LocTbl.Campaign);
         }
+
+        [Fact]
+        public void EnemyInfo_ScriptChecks_CoverOpcodeCond25AndObjPosSetOff()
+        {
+            Assert.Equal(22, ArrangeEnemyInfo.ScriptChecks.Count);
+            Assert.Equal(14, ArrangeEnemyInfo.EnemyDeathTypeAllRooms.Count);
+            Assert.Equal(18, ArrangeEnemyInfo.EnemyDeathTypeAllTriggerRooms.Count);
+            Assert.Single(ArrangeEnemyInfo.ObjPosSetOffEnemyRooms);
+
+            // dm0a (96): cond=25 + 4x ObjPosSetOff targeting Hunter (0x2F), no EnemyDeathTypeAll (0x0B2) opcode
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(96));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(96, ArrangeEntityType.Hunter));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(96, ArrangeEntityType.Hunter, 0, ArrangeEnemyScriptCheckKind.ObjPosSetOffOpcode));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(96, ArrangeEntityType.Hunter, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger));
+            Assert.False(ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(96));
+            Assert.False(ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(96, ArrangeEntityType.Hunter));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(96, ArrangeEntityType.ZombieConductor));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(96, 0));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(96, ArrangeEntityType.Hunter, 0, ArrangeEnemyScriptCheckKind.None));
+
+            var dm0a = Assert.Single(ArrangeEnemyInfo.GetScriptChecks(96));
+            Assert.Equal("dm0a", dm0a.RoomCode);
+            Assert.Equal(ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger | ArrangeEnemyScriptCheckKind.ObjPosSetOffOpcode, dm0a.Kinds);
+            Assert.True(dm0a.HasEnemyDeathTypeAllTrigger);
+            Assert.True(dm0a.HasObjPosSetOffOpcode);
+            Assert.False(dm0a.HasEnemyDeathTypeAllOpcode);
+            Assert.False(dm0a.IsBossProgression);
+
+            // pl14 (161) and bgchange variant pl1e (171): cond=25 targeting Plague Crawler (0x2C)
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(161));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(161, ArrangeEntityType.PlagueCrawler));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(171));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(171, ArrangeEntityType.PlagueCrawler));
+            Assert.False(ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(161, ArrangeEntityType.PlagueCrawler));
+            Assert.False(ArrangeEnemyInfo.HasEnemyDeathTypeAllCheck(171, ArrangeEntityType.PlagueCrawler));
+
+            var pl14Checks = ArrangeEnemyInfo.GetScriptChecks(161);
+            Assert.Equal(new[] { "pl14", "pl1e" }, pl14Checks.Select(x => x.RoomCode).ToArray());
+            Assert.All(pl14Checks, x => Assert.Equal(ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, x.Kinds));
+
+            var pl1eCheck = Assert.Single(ArrangeEnemyInfo.GetScriptChecks(171));
+            Assert.Equal("pl1e", pl1eCheck.RoomCode);
+            Assert.Equal(161, pl1eCheck.CanonicalRoomId);
+            Assert.Equal(ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, pl1eCheck.Kinds);
+
+            // tr07 (7) and tr1f (31): cond=25 couples Edward (0x14) only, not other zombies in tr07
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(7, ArrangeEntityType.ZombieEdward));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(31, ArrangeEntityType.ZombieEdward));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(7, ArrangeEntityType.ZombieConductor));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(7, ArrangeEntityType.ZombiePassengerSuit));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(31, ArrangeEntityType.ZombiePassengerSuit));
+
+            // sh04 (40) and pl04 (145): cond=25 couples Mimicry Marcus (0x43) only
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(40, ArrangeEntityType.MimicryMarcus));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(40, ArrangeEntityType.Leech));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(145, ArrangeEntityType.MimicryMarcus));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(145, ArrangeEntityType.ZombieWorkerGreen));
+
+            // pl13 (160): cond=25 couples Proto Tyrant 2 (0x38) boss progression
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(160, ArrangeEntityType.ProtoTyrant2));
+            var pl13 = Assert.Single(ArrangeEnemyInfo.GetScriptChecks(160));
+            Assert.True(pl13.IsBossProgression);
+            Assert.Equal(ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, pl13.Kinds);
+
+            // tr09 (9) has both opcode 0x0B2 and cond=25; dm08 (94) has opcode 0x0B2 only
+            var tr09 = Assert.Single(ArrangeEnemyInfo.GetScriptChecks(9));
+            Assert.Equal(ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, tr09.Kinds);
+
+            var dm08 = Assert.Single(ArrangeEnemyInfo.GetScriptChecks(94));
+            Assert.Equal(ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode, dm08.Kinds);
+            Assert.Equal(new byte[] { ArrangeEntityType.PlagueCrawler, 0x2D, 0x2E }, dm08.EnemyTypes);
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(94, 0x2D));
+            Assert.True(ArrangeEnemyInfo.HasScriptCheck(94, 0x2E));
+
+            // Matches with subId and kinds mask, plus empty/none queries
+            Assert.True(dm0a.Matches(ArrangeEntityType.Hunter, 0, ArrangeEnemyScriptCheckKind.ObjPosSetOffOpcode));
+            Assert.False(dm0a.Matches(ArrangeEntityType.Hunter, 1, ArrangeEnemyScriptCheckKind.ObjPosSetOffOpcode));
+            Assert.False(dm0a.Matches(ArrangeEntityType.Hunter, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode));
+            Assert.False(ArrangeEnemyInfo.HasScriptCheck(6));
+            Assert.Empty(ArrangeEnemyInfo.GetScriptChecks(6));
+            Assert.Empty(ArrangeEnemyInfo.GetScriptChecks(96, ArrangeEnemyScriptCheckKind.None));
+
+            foreach (var check in ArrangeEnemyInfo.ScriptChecks)
+            {
+                Assert.False(check.EnemyTypes is byte[]);
+                Assert.Throws<NotSupportedException>(() => ((IList<byte>)check.EnemyTypes)[0] = 0xFF);
+            }
+        }
     }
 }
