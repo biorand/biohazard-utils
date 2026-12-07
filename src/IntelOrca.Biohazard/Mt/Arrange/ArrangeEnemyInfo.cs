@@ -69,7 +69,8 @@ namespace IntelOrca.Biohazard.Mt.Arrange
     /// Static engine compatibility metadata for all 38 <c>uEnemy*</c> classes in Resident Evil 0 HD
     /// (Jan 28 2025 build), including HP tier bounds (<c>Enemy_Life_tbl</c> at <c>0x00D79E78</c>),
     /// SE families (<c>0x00DB4120</c>), <c>sEnemy</c> pool caps, child asset dependencies, elevation
-    /// behavior, and the 14 rooms with <c>.bes2</c> <c>EnemyDeathTypeAll</c> checks.
+    /// behavior, and all 22 rooms with <c>.bes2</c> enemy-type script couplings (<c>EnemyDeathTypeAll</c>
+    /// opcode <c>0x0B2</c>, <c>cond = 25</c> trigger, and <c>ObjPosSetOff</c> opcode <c>0x0F1</c>).
     /// </summary>
     public sealed class ArrangeEnemyInfo
     {
@@ -87,7 +88,10 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         private static readonly ArrangeEnemyInfo[] g_placeableEntries = Filter(g_allEntries, x => x.IsPlaceable);
         private static readonly ArrangeEnemyInfo[] g_randomizableEntries = Filter(g_allEntries, x => x.IsRandomizable);
         private static readonly ArrangeEnemyInfo[] g_standardRandomizableEntries = Filter(g_allEntries, x => x.IsStandardRandomizable);
-        private static readonly ArrangeEnemyScriptCheck[] g_enemyDeathTypeAllRooms = CreateEnemyDeathTypeAllRooms();
+        private static readonly ArrangeEnemyScriptCheck[] g_scriptChecks = CreateScriptChecks();
+        private static readonly ArrangeEnemyScriptCheck[] g_enemyDeathTypeAllRooms = Filter(g_scriptChecks, x => x.HasEnemyDeathTypeAllOpcode);
+        private static readonly ArrangeEnemyScriptCheck[] g_enemyDeathTypeAllTriggerRooms = Filter(g_scriptChecks, x => x.HasEnemyDeathTypeAllTrigger);
+        private static readonly ArrangeEnemyScriptCheck[] g_objPosSetOffEnemyRooms = Filter(g_scriptChecks, x => x.HasObjPosSetOffOpcode);
 
         public byte EntityType { get; }
         public string Name { get; }
@@ -147,7 +151,10 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public static IReadOnlyList<ArrangeEnemyInfo> Placeable { get; } = Array.AsReadOnly(g_placeableEntries);
         public static IReadOnlyList<ArrangeEnemyInfo> Randomizable { get; } = Array.AsReadOnly(g_randomizableEntries);
         public static IReadOnlyList<ArrangeEnemyInfo> StandardRandomizable { get; } = Array.AsReadOnly(g_standardRandomizableEntries);
+        public static IReadOnlyList<ArrangeEnemyScriptCheck> ScriptChecks { get; } = Array.AsReadOnly(g_scriptChecks);
         public static IReadOnlyList<ArrangeEnemyScriptCheck> EnemyDeathTypeAllRooms { get; } = Array.AsReadOnly(g_enemyDeathTypeAllRooms);
+        public static IReadOnlyList<ArrangeEnemyScriptCheck> EnemyDeathTypeAllTriggerRooms { get; } = Array.AsReadOnly(g_enemyDeathTypeAllTriggerRooms);
+        public static IReadOnlyList<ArrangeEnemyScriptCheck> ObjPosSetOffEnemyRooms { get; } = Array.AsReadOnly(g_objPosSetOffEnemyRooms);
 
         public static ArrangeEnemyInfo? Find(byte entityType)
         {
@@ -210,38 +217,73 @@ namespace IntelOrca.Biohazard.Mt.Arrange
             return result.ToArray();
         }
 
-        public static bool HasEnemyDeathTypeAllCheck(ushort roomId)
+        public static bool HasScriptCheck(ushort roomId)
         {
-            for (var i = 0; i < g_enemyDeathTypeAllRooms.Length; i++)
+            return HasScriptCheckForRoom(roomId, ArrangeEnemyScriptCheckKind.Any);
+        }
+
+        public static bool HasScriptCheck(
+            ushort roomId,
+            byte enemyType,
+            byte subId = 0,
+            ArrangeEnemyScriptCheckKind kinds = ArrangeEnemyScriptCheckKind.Any)
+        {
+            if (kinds == ArrangeEnemyScriptCheckKind.None)
+                return false;
+
+            for (var i = 0; i < g_scriptChecks.Length; i++)
             {
-                var check = g_enemyDeathTypeAllRooms[i];
-                if (check.RoomId == roomId || check.CanonicalRoomId == roomId)
+                var check = g_scriptChecks[i];
+                if ((check.RoomId == roomId || check.CanonicalRoomId == roomId) && check.Matches(enemyType, subId, kinds))
                     return true;
             }
             return false;
+        }
+
+        public static IReadOnlyList<ArrangeEnemyScriptCheck> GetScriptChecks(
+            ushort roomId,
+            ArrangeEnemyScriptCheckKind kinds = ArrangeEnemyScriptCheckKind.Any)
+        {
+            if (kinds == ArrangeEnemyScriptCheckKind.None)
+                return Array.Empty<ArrangeEnemyScriptCheck>();
+
+            var matches = new List<ArrangeEnemyScriptCheck>();
+            for (var i = 0; i < g_scriptChecks.Length; i++)
+            {
+                var check = g_scriptChecks[i];
+                if ((check.RoomId == roomId || check.CanonicalRoomId == roomId) && (check.Kinds & kinds) != 0)
+                    matches.Add(check);
+            }
+            return matches.Count == 0 ? Array.Empty<ArrangeEnemyScriptCheck>() : matches.ToArray();
+        }
+
+        public static bool HasEnemyDeathTypeAllCheck(ushort roomId)
+        {
+            return HasScriptCheckForRoom(roomId, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode);
         }
 
         public static bool HasEnemyDeathTypeAllCheck(ushort roomId, byte enemyType, byte subId = 0)
         {
-            for (var i = 0; i < g_enemyDeathTypeAllRooms.Length; i++)
-            {
-                var check = g_enemyDeathTypeAllRooms[i];
-                if ((check.RoomId == roomId || check.CanonicalRoomId == roomId) && check.Matches(enemyType, subId))
-                    return true;
-            }
-            return false;
+            return HasScriptCheck(roomId, enemyType, subId, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode);
         }
 
         public static IReadOnlyList<ArrangeEnemyScriptCheck> GetEnemyDeathTypeAllChecks(ushort roomId)
         {
-            var matches = new List<ArrangeEnemyScriptCheck>();
-            for (var i = 0; i < g_enemyDeathTypeAllRooms.Length; i++)
+            return GetScriptChecks(roomId, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode);
+        }
+
+        private static bool HasScriptCheckForRoom(ushort roomId, ArrangeEnemyScriptCheckKind kinds)
+        {
+            if (kinds == ArrangeEnemyScriptCheckKind.None)
+                return false;
+
+            for (var i = 0; i < g_scriptChecks.Length; i++)
             {
-                var check = g_enemyDeathTypeAllRooms[i];
-                if (check.RoomId == roomId || check.CanonicalRoomId == roomId)
-                    matches.Add(check);
+                var check = g_scriptChecks[i];
+                if ((check.RoomId == roomId || check.CanonicalRoomId == roomId) && (check.Kinds & kinds) != 0)
+                    return true;
             }
-            return matches.Count == 0 ? Array.Empty<ArrangeEnemyScriptCheck>() : matches.ToArray();
+            return false;
         }
 
         public override string ToString() => $"{Name} (0x{EntityType:X2}, {Category})";
@@ -358,9 +400,9 @@ namespace IntelOrca.Biohazard.Mt.Arrange
             return map;
         }
 
-        private static ArrangeEnemyInfo[] Filter(ArrangeEnemyInfo[] entries, Func<ArrangeEnemyInfo, bool> predicate)
+        private static T[] Filter<T>(T[] entries, Func<T, bool> predicate)
         {
-            var list = new List<ArrangeEnemyInfo>(entries.Length);
+            var list = new List<T>(entries.Length);
             for (var i = 0; i < entries.Length; i++)
             {
                 if (predicate(entries[i]))
@@ -393,24 +435,32 @@ namespace IntelOrca.Biohazard.Mt.Arrange
             }
         }
 
-        private static ArrangeEnemyScriptCheck[] CreateEnemyDeathTypeAllRooms()
+        private static ArrangeEnemyScriptCheck[] CreateScriptChecks()
         {
             return new[]
             {
-                new ArrangeEnemyScriptCheck(9, "tr09", 9, new[] { ArrangeEntityType.Cerberus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(41, "sh05", 41, new[] { ArrangeEntityType.MimicryMarcus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(55, "sh13", 55, new[] { ArrangeEntityType.Crow }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(58, "sh16", 58, new[] { ArrangeEntityType.MimicryMarcus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(59, "sh17", 59, new[] { ArrangeEntityType.MimicryMarcus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(63, "sh1b", 63, new[] { ArrangeEntityType.MimicryMarcus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(74, "sh26", 55, new[] { ArrangeEntityType.Crow }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(94, "dm08", 94, new byte[] { ArrangeEntityType.PlagueCrawler, 0x2D, 0x2E }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(100, "ch01", 100, new[] { ArrangeEntityType.InfectedBat }, 0, isBossProgression: true),
-                new ArrangeEnemyScriptCheck(110, "ch0b", 110, new[] { ArrangeEntityType.MimicryMarcus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(116, "ch11", 100, new[] { ArrangeEntityType.InfectedBat }, 0, isBossProgression: true),
-                new ArrangeEnemyScriptCheck(126, "ch1b", 110, new[] { ArrangeEntityType.MimicryMarcus }, 0, isBossProgression: false),
-                new ArrangeEnemyScriptCheck(130, "ch1f", 100, new[] { ArrangeEntityType.InfectedBat }, 0, isBossProgression: true),
-                new ArrangeEnemyScriptCheck(164, "pl17", 164, new[] { ArrangeEntityType.QueenLeech }, 0, isBossProgression: true),
+                new ArrangeEnemyScriptCheck(7, "tr07", 7, new[] { ArrangeEntityType.ZombieEdward }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(9, "tr09", 9, new[] { ArrangeEntityType.Cerberus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(31, "tr1f", 7, new[] { ArrangeEntityType.ZombieEdward }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(40, "sh04", 40, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(41, "sh05", 41, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(55, "sh13", 55, new[] { ArrangeEntityType.Crow }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(58, "sh16", 58, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(59, "sh17", 59, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(63, "sh1b", 63, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(74, "sh26", 55, new[] { ArrangeEntityType.Crow }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(94, "dm08", 94, new byte[] { ArrangeEntityType.PlagueCrawler, 0x2D, 0x2E }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(96, "dm0a", 96, new[] { ArrangeEntityType.Hunter }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger | ArrangeEnemyScriptCheckKind.ObjPosSetOffOpcode, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(100, "ch01", 100, new[] { ArrangeEntityType.InfectedBat }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode, isBossProgression: true),
+                new ArrangeEnemyScriptCheck(110, "ch0b", 110, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(116, "ch11", 100, new[] { ArrangeEntityType.InfectedBat }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode, isBossProgression: true),
+                new ArrangeEnemyScriptCheck(126, "ch1b", 110, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(130, "ch1f", 100, new[] { ArrangeEntityType.InfectedBat }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode, isBossProgression: true),
+                new ArrangeEnemyScriptCheck(145, "pl04", 145, new[] { ArrangeEntityType.MimicryMarcus }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(160, "pl13", 160, new[] { ArrangeEntityType.ProtoTyrant2 }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: true),
+                new ArrangeEnemyScriptCheck(161, "pl14", 161, new[] { ArrangeEntityType.PlagueCrawler }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
+                new ArrangeEnemyScriptCheck(164, "pl17", 164, new[] { ArrangeEntityType.QueenLeech }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode | ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: true),
+                new ArrangeEnemyScriptCheck(171, "pl1e", 161, new[] { ArrangeEntityType.PlagueCrawler }, 0, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger, isBossProgression: false),
             };
         }
     }

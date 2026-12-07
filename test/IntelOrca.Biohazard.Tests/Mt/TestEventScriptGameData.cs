@@ -125,6 +125,11 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 {
                     Assert.True(file.Triggers[7].IsDisabled);
                 }
+                else if (string.Equals(stem, "dm0a", StringComparison.OrdinalIgnoreCase))
+                {
+                    Assert.Contains("cond=25 (EnemyDeathTypeAll)", disasm);
+                    Assert.Contains("p1=47 (0x2F)", disasm);
+                }
             }
 
             Assert.Equal(109, mainScripts);

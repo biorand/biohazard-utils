@@ -379,5 +379,149 @@ namespace IntelOrca.Biohazard.Tests.Mt
                     foundByRoom[kvp.Key].OrderBy(x => x.Type).ThenBy(x => x.SubId));
             }
         }
+
+        /// <summary>
+        /// Scans all 218 <c>.bes2</c> scripts in <c>nativePC/arc/scene/*.arc</c> for
+        /// <c>EnemyDeathTypeAll</c> opcode <c>0x0B2</c>, <c>cond = 25</c> triggers, and enemy
+        /// <c>ObjPosSetOff</c> (<c>0x0F1</c>) / <c>ObjPosSet</c> (<c>0x0D4</c>) instructions, verifying
+        /// an exact 22-room match against <see cref="ArrangeEnemyInfo.ScriptChecks"/> and
+        /// canonical <c>loctbl0100</c> enemy records.
+        /// </summary>
+        [Re0Fact]
+        public void VerifyEnemyScriptChecks_MatchShippedBes2Corpus()
+        {
+            var normal = ReadTable(ReadLocTblArc(), LocTbl.Normal);
+            foreach (var check in ArrangeEnemyInfo.ScriptChecks)
+            {
+                var entries = normal.GetEntries(check.CanonicalRoomId);
+                Assert.NotEmpty(entries);
+                Assert.Contains(entries, e => e.IsEnemy && check.Matches(e.EntityType, e.EnemySubId));
+            }
+
+            Assert.True(ArcResourceTypes.TryGetHash("bes2", out var bes2Hash));
+            var sceneDirectory = Path.Combine(NativePcDirectory, "arc", "scene");
+            var arcFiles = Directory.GetFiles(sceneDirectory, "*.arc").OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+            Assert.NotEmpty(arcFiles);
+
+            var bes2Count = 0;
+            var cond25Count = 0;
+            var enemyObjPosSetOffCount = 0;
+            var foundByRoom = new Dictionary<string, (HashSet<(byte Type, byte SubId)> Targets, ArrangeEnemyScriptCheckKind Kinds)>(StringComparer.OrdinalIgnoreCase);
+
+            void Record(string room, byte type, byte subId, ArrangeEnemyScriptCheckKind kind)
+            {
+                if (!foundByRoom.TryGetValue(room, out var state))
+                {
+                    state = (new HashSet<(byte Type, byte SubId)>(), ArrangeEnemyScriptCheckKind.None);
+                    foundByRoom.Add(room, state);
+                }
+                state.Targets.Add((type, subId));
+                foundByRoom[room] = (state.Targets, state.Kinds | kind);
+            }
+
+            foreach (var arcPath in arcFiles)
+            {
+                var arc = new ArcFile(arcPath);
+                var roomCode = Path.GetFileNameWithoutExtension(arcPath).ToLowerInvariant();
+                for (var i = 0; i < arc.Count; i++)
+                {
+                    if (arc[i].TypeHash != bes2Hash)
+                        continue;
+
+                    bes2Count++;
+                    var script = new EventScriptFile(arc.GetFileData(i));
+
+                    for (var t = 0; t < script.Triggers.Count; t++)
+                    {
+                        var trigger = script.Triggers[t];
+                        if (trigger.ConditionType != EventScriptConditionType.EnemyDeathTypeAll)
+                            continue;
+
+                        cond25Count++;
+                        Assert.False(trigger.IsDisabled, $"{roomCode} T{t:D2} cond=25 trigger is disabled.");
+                        Assert.True(trigger.Param1 <= byte.MaxValue, $"{roomCode} T{t:D2} cond=25 p1={trigger.Param1} exceeds byte.");
+                        Assert.True(trigger.Param2 <= byte.MaxValue, $"{roomCode} T{t:D2} cond=25 p2={trigger.Param2} exceeds byte.");
+                        Record(roomCode, (byte)trigger.Param1, (byte)trigger.Param2, ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger);
+                    }
+
+                    foreach (var insn in script.Instructions)
+                    {
+                        if (insn.Opcode == EventScriptOpcode.EnemyDeathTypeAll)
+                        {
+                            Record(roomCode, insn.GetByte(0), insn.GetByte(1), ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode);
+                        }
+                        else if (insn.Opcode == EventScriptOpcode.ObjPosSetOff)
+                        {
+                            var type = insn.GetUInt16(0);
+                            var subId = insn.GetUInt16(1);
+                            Assert.True(type <= byte.MaxValue && subId <= byte.MaxValue,
+                                $"{roomCode} ObjPosSetOff at 0x{insn.Offset:X4} has out-of-range type={type}, subId={subId}.");
+                            var byteType = (byte)type;
+                            if (ArrangeEntityType.IsEnemy(byteType) || ArrangeEntityType.IsInternalEnemy(byteType))
+                            {
+                                enemyObjPosSetOffCount++;
+                                Record(roomCode, byteType, (byte)subId, ArrangeEnemyScriptCheckKind.ObjPosSetOffOpcode);
+                            }
+                            else
+                            {
+                                Assert.Equal(ArrangeEntityType.Obstacle, byteType);
+                            }
+                        }
+                        else if (insn.Opcode == EventScriptOpcode.ObjPosSet)
+                        {
+                            var type = insn.GetUInt16(0);
+                            Assert.True(type <= byte.MaxValue,
+                                $"{roomCode} ObjPosSet at 0x{insn.Offset:X4} has out-of-range type={type}.");
+                            var byteType = (byte)type;
+                            Assert.False(ArrangeEntityType.IsEnemy(byteType) || ArrangeEntityType.IsInternalEnemy(byteType),
+                                $"{roomCode} ObjPosSet at 0x{insn.Offset:X4} unexpectedly targets enemy 0x{byteType:X2}.");
+                            Assert.Equal(ArrangeEntityType.Obstacle, byteType);
+                        }
+                    }
+                }
+            }
+
+            Assert.Equal(218, bes2Count);
+            Assert.Equal(18, cond25Count);
+            Assert.Equal(4, enemyObjPosSetOffCount);
+
+            var expectedByRoom = new Dictionary<string, (HashSet<(byte Type, byte SubId)> Targets, ArrangeEnemyScriptCheckKind Kinds)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var check in ArrangeEnemyInfo.ScriptChecks)
+            {
+                var set = new HashSet<(byte Type, byte SubId)>();
+                foreach (var type in check.EnemyTypes)
+                    set.Add((type, check.SubId));
+                expectedByRoom.Add(check.RoomCode.ToLowerInvariant(), (set, check.Kinds));
+            }
+
+            Assert.Equal(22, expectedByRoom.Count);
+            Assert.Equal(
+                expectedByRoom.Keys.OrderBy(x => x, StringComparer.Ordinal),
+                foundByRoom.Keys.OrderBy(x => x, StringComparer.Ordinal));
+            foreach (var kvp in expectedByRoom)
+            {
+                var actual = foundByRoom[kvp.Key];
+                Assert.Equal(kvp.Value.Kinds, actual.Kinds);
+                Assert.Equal(
+                    kvp.Value.Targets.OrderBy(x => x.Type).ThenBy(x => x.SubId),
+                    actual.Targets.OrderBy(x => x.Type).ThenBy(x => x.SubId));
+            }
+
+            Assert.Equal(
+                expectedByRoom.Where(x => (x.Value.Kinds & ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllOpcode) != 0)
+                    .Select(x => x.Key)
+                    .OrderBy(x => x, StringComparer.Ordinal),
+                ArrangeEnemyInfo.EnemyDeathTypeAllRooms.Select(x => x.RoomCode.ToLowerInvariant())
+                    .OrderBy(x => x, StringComparer.Ordinal));
+            Assert.Equal(
+                expectedByRoom.Where(x => (x.Value.Kinds & ArrangeEnemyScriptCheckKind.EnemyDeathTypeAllTrigger) != 0)
+                    .Select(x => x.Key)
+                    .OrderBy(x => x, StringComparer.Ordinal),
+                ArrangeEnemyInfo.EnemyDeathTypeAllTriggerRooms.Select(x => x.RoomCode.ToLowerInvariant())
+                    .OrderBy(x => x, StringComparer.Ordinal));
+            Assert.Equal(
+                new[] { "dm0a" },
+                ArrangeEnemyInfo.ObjPosSetOffEnemyRooms.Select(x => x.RoomCode.ToLowerInvariant()).ToArray());
+        }
     }
 }
