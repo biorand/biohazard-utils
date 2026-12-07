@@ -71,8 +71,10 @@ namespace IntelOrca.Biohazard.Mt.Arrange
 
         /// <summary>
         /// For items, bit 0 marks a visual pickup whose pickup prompt comes from a room script
-        /// (<c>.bes2</c>); changing such an item also needs the script changed. For enemies, static
-        /// analysis says it is the AI activation flag (<c>0x612 + n</c>). Not verified in game.
+        /// (<c>.bes2</c>); changing such an item also needs the script changed. For enemies, this is
+        /// the AI activation gate flag (<see cref="ActFlag"/>, <c>0x612 + n</c>): <c>0</c> means
+        /// active at spawn, while a non-zero value keeps the enemy passive until that flag is set
+        /// (verified in game).
         /// </summary>
         public byte Param3 => Span[OffsetParam3];
 
@@ -89,10 +91,48 @@ namespace IntelOrca.Biohazard.Mt.Arrange
         public byte Param5 => Span[OffsetParam5];
 
         /// <summary>
-        /// Item quantity or ammo (0xFFFF is infinite). For enemies, static analysis says it is the HP
-        /// tier; the player records have 150 or 250.
+        /// Item quantity or ammo (0xFFFF is infinite). For enemies, HP tier index passed to
+        /// <c>calcEnemyHP</c>; the player records have 150 or 250.
         /// </summary>
         public ushort Amount => BinaryPrimitives.ReadUInt16LittleEndian(Span.Slice(OffsetAmount));
+
+        /// <summary>
+        /// Enemy variation id (<see cref="SubType"/>), 0 for every enemy in the shipped tables.
+        /// </summary>
+        public byte EnemySubId => Span[OffsetSubType];
+
+        /// <summary>
+        /// Enemy spawn condition flag (<see cref="Flag"/>): only spawns once <c>0x312 + EnemyFlag</c>
+        /// is set, 0 = always.
+        /// </summary>
+        public byte EnemyFlag => Span[OffsetFlag];
+
+        /// <summary>
+        /// Enemy AI activation gate flag (<see cref="Param3"/>), mapped to <c>0x612 + ActFlag</c>:
+        /// <c>0</c> means active at spawn, while a non-zero value keeps the enemy passive until flag
+        /// <c>0x612 + ActFlag</c> is set (verified in game with <c>0x07</c> idle vs <c>0x00</c> active).
+        /// </summary>
+        public byte ActFlag => Span[OffsetParam3];
+
+        /// <summary>
+        /// Enemy initial/live visibility gate flag (<see cref="Param4"/>), mapped to <c>0x712 + DisplayFlag</c>.
+        /// </summary>
+        public byte DisplayFlag => Span[OffsetParam4];
+
+        /// <summary>
+        /// Class-specific initial enemy pose or AI state (<see cref="Param5"/>).
+        /// </summary>
+        public byte EnemyState => Span[OffsetParam5];
+
+        /// <summary>
+        /// Raw enemy spawn parameter (<see cref="Amount"/>); serves as the <c>Enemy_Life_tbl</c> HP tier index.
+        /// </summary>
+        public ushort EnemyParam => Amount;
+
+        /// <summary>
+        /// Enemy HP tier index (<see cref="EnemyParam"/>) into <c>Enemy_Life_tbl</c>.
+        /// </summary>
+        public ushort EnemyHpTier => EnemyParam;
 
         public Vector3 Position => ReadVector3(Span.Slice(OffsetPosition));
 
