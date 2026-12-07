@@ -31,6 +31,7 @@ namespace IntelOrca.Biohazard.Arc
     public sealed class ArcPackOptions
     {
         public string? ManifestPath { get; set; }
+        public string? BaseArchivePath { get; set; }
         public bool NoManifest { get; set; }
         public bool IncludeUnlisted { get; set; }
         public uint DefaultFlags { get; set; } = ArcEntry.DefaultFlags;
@@ -369,6 +370,13 @@ namespace IntelOrca.Biohazard.Arc
                                typeHashFilter.HasValue ||
                                (options.Entries != null && options.Entries.Count > 0);
 
+            var fullRoot = EnsureTrailingSeparator(Path.GetFullPath(outputDir));
+            var comparison = Path.DirectorySeparatorChar == '\\'
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             var selected = new List<PlannedExtractEntry>();
             for (var i = 0; i < arc.Count; i++)
             {
@@ -378,7 +386,24 @@ namespace IntelOrca.Biohazard.Arc
 
                 var relativeFile = NormalizeRelativeDiskPath(entry.FullPath);
                 var destinationPath = ResolveSafeExtractPath(outputDir, relativeFile);
+                if (seen.TryGetValue(destinationPath, out var prev))
+                    throw new InvalidDataException($"Entries {prev} and {i} both extract to '{relativeFile}'.");
+
+                seen.Add(destinationPath, i);
+                for (var d = Path.GetDirectoryName(destinationPath);
+                     !string.IsNullOrEmpty(d) && d!.Length >= fullRoot.Length && !string.Equals(EnsureTrailingSeparator(d), fullRoot, comparison);
+                     d = Path.GetDirectoryName(d))
+                {
+                    dirs.Add(d);
+                }
+
                 selected.Add(new PlannedExtractEntry(i, entry, relativeFile, destinationPath));
+            }
+
+            foreach (var item in selected)
+            {
+                if (dirs.Contains(item.DestinationPath))
+                    throw new InvalidDataException($"Entry {item.Index} ('{item.RelativeFile}') conflicts with a directory path of another entry.");
             }
 
             if (hasSelection && selected.Count == 0)
@@ -482,19 +507,33 @@ namespace IntelOrca.Biohazard.Arc
                 }
             }
 
+            ArcFile? baseArc = null;
+            ArcFile.Builder? baseBuilder = null;
+            if (!string.IsNullOrWhiteSpace(options.BaseArchivePath))
+            {
+                if (!File.Exists(options.BaseArchivePath))
+                    throw new FileNotFoundException($"Base archive not found: '{options.BaseArchivePath}'.", options.BaseArchivePath);
+
+                baseArc = new ArcFile(options.BaseArchivePath!);
+                baseBuilder = baseArc.ToBuilder();
+            }
+
             var builder = new ArcFile.Builder
             {
                 CompressionLevel = options.CompressionLevel
             };
+            if (baseArc != null)
+                builder.Version = baseArc.Version;
 
+            var reusedStreams = 0;
             var expected = new List<ExpectedArcEntry>();
             if (manifestPath != null)
             {
-                PackFromManifest(inputDir, manifestPath, builder, expected, options);
+                PackFromManifest(inputDir, manifestPath, builder, expected, options, baseArc, baseBuilder, ref reusedStreams);
             }
             else
             {
-                AddDirectoryEntries(inputDir, builder, expected, options.DefaultFlags, null, null);
+                AddDirectoryEntries(inputDir, builder, expected, options.DefaultFlags, null, null, baseArc, baseBuilder, ref reusedStreams);
             }
 
             var arc = builder.ToArcFile();
@@ -518,20 +557,29 @@ namespace IntelOrca.Biohazard.Arc
                     Entries = arc.Count,
                     ArchiveBytes = arc.Data.Length,
                     Manifest = manifestPath,
+                    BaseArchive = string.IsNullOrWhiteSpace(options.BaseArchivePath) ? null : options.BaseArchivePath,
+                    ReusedStreams = reusedStreams,
                     Verified = options.Verify
                 };
                 output.WriteLine(JsonSerializer.Serialize(dto, s_jsonOptions));
             }
             else if (!options.Quiet)
             {
-                var verifiedSuffix = options.Verify ? ", verified" : "";
+                var details = new List<string>(3)
+                {
+                    string.Format(CultureInfo.InvariantCulture, "{0} bytes", arc.Data.Length)
+                };
+                if (baseArc != null)
+                    details.Add(string.Format(CultureInfo.InvariantCulture, "{0} reused from base", reusedStreams));
+                if (options.Verify)
+                    details.Add("verified");
+
                 output.WriteLine(string.Format(
                     CultureInfo.InvariantCulture,
-                    "Packed {0} {1} ({2} bytes{3}) to {4}",
+                    "Packed {0} {1} ({2}) to {3}",
                     arc.Count,
                     arc.Count == 1 ? "entry" : "entries",
-                    arc.Data.Length,
-                    verifiedSuffix,
+                    string.Join(", ", details),
                     resolvedOutputPath));
             }
         }
@@ -541,7 +589,10 @@ namespace IntelOrca.Biohazard.Arc
             string manifestPath,
             ArcFile.Builder builder,
             List<ExpectedArcEntry> expected,
-            ArcPackOptions options)
+            ArcPackOptions options,
+            ArcFile? baseArc,
+            ArcFile.Builder? baseBuilder,
+            ref int reusedStreams)
         {
             var manifest = ArcManifest.Load(manifestPath);
             builder.Version = manifest.Version;
@@ -590,9 +641,7 @@ namespace IntelOrca.Biohazard.Arc
 
                 seenFiles.Add(fullDiskPath);
                 var bytes = File.ReadAllBytes(fullDiskPath);
-                var added = builder.Add(arcPath, typeHash, bytes);
-                added.Flags = flags;
-                expected.Add(new ExpectedArcEntry(arcPath, typeHash, flags, bytes));
+                AddOrReuseEntry(builder, expected, arcPath, typeHash, flags, bytes, baseArc, baseBuilder, ref reusedStreams);
             }
 
             if (options.IncludeUnlisted)
@@ -603,7 +652,10 @@ namespace IntelOrca.Biohazard.Arc
                     expected,
                     options.DefaultFlags,
                     seenFiles,
-                    Path.GetFullPath(manifestPath));
+                    Path.GetFullPath(manifestPath),
+                    baseArc,
+                    baseBuilder,
+                    ref reusedStreams);
             }
         }
 
@@ -627,7 +679,10 @@ namespace IntelOrca.Biohazard.Arc
             List<ExpectedArcEntry> expected,
             uint defaultFlags,
             HashSet<string>? alreadyIncludedFullPaths,
-            string? explicitManifestFullPath)
+            string? explicitManifestFullPath,
+            ArcFile? baseArc,
+            ArcFile.Builder? baseBuilder,
+            ref int reusedStreams)
         {
             var allFiles = Directory.GetFiles(inputDir, "*", SearchOption.AllDirectories);
             var candidates = new List<(string FullPath, string RelativePath)>();
@@ -667,10 +722,41 @@ namespace IntelOrca.Biohazard.Arc
 
                 var arcPath = NormalizeArcPath(stem);
                 var bytes = File.ReadAllBytes(item.FullPath);
-                var added = builder.Add(arcPath, typeHash, bytes);
-                added.Flags = defaultFlags;
-                expected.Add(new ExpectedArcEntry(arcPath, typeHash, defaultFlags, bytes));
+                AddOrReuseEntry(builder, expected, arcPath, typeHash, defaultFlags, bytes, baseArc, baseBuilder, ref reusedStreams);
             }
+        }
+
+        private static void AddOrReuseEntry(
+            ArcFile.Builder builder,
+            List<ExpectedArcEntry> expected,
+            string arcPath,
+            uint typeHash,
+            uint flags,
+            byte[] bytes,
+            ArcFile? baseArc,
+            ArcFile.Builder? baseBuilder,
+            ref int reusedStreams)
+        {
+            if (baseArc != null && baseBuilder != null)
+            {
+                var baseIdx = baseArc.IndexOf(arcPath, typeHash);
+                if (baseIdx != -1 &&
+                    baseArc[baseIdx].DecompressedSize == bytes.Length &&
+                    bytes.AsSpan().SequenceEqual(baseArc.GetFileData(baseIdx).Span))
+                {
+                    var reused = baseBuilder.Entries[baseIdx];
+                    reused.Path = arcPath;
+                    reused.Flags = flags;
+                    builder.Entries.Add(reused);
+                    reusedStreams++;
+                    expected.Add(new ExpectedArcEntry(arcPath, typeHash, flags, bytes));
+                    return;
+                }
+            }
+
+            var added = builder.Add(arcPath, typeHash, bytes);
+            added.Flags = flags;
+            expected.Add(new ExpectedArcEntry(arcPath, typeHash, flags, bytes));
         }
 
         private static void VerifyPackedArchive(
@@ -919,6 +1005,8 @@ namespace IntelOrca.Biohazard.Arc
             public int Entries { get; set; }
             public int ArchiveBytes { get; set; }
             public string? Manifest { get; set; }
+            public string? BaseArchive { get; set; }
+            public int ReusedStreams { get; set; }
             public bool Verified { get; set; }
         }
     }

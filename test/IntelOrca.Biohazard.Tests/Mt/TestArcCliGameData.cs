@@ -11,7 +11,7 @@ namespace IntelOrca.Biohazard.Tests.Mt
     public class TestArcCliGameData
     {
         [Re0Fact]
-        public void LoctblArc_ListExtractPack_RoundTripsByteForByte()
+        public void LoctblArc_ListExtractPack_RoundTripsContent()
         {
             var loctblPath = Path.Combine(Re0FactAttribute.GameDirectory, "nativePC", "arc", "arrange", "loctbl.arc");
             Assert.True(File.Exists(loctblPath), $"Missing game archive: {loctblPath}");
@@ -66,7 +66,7 @@ namespace IntelOrca.Biohazard.Tests.Mt
         }
 
         [Re0Fact]
-        public void SceneAndMixedCaseArcs_ExtractPack_RoundTripsByteForByte()
+        public void SceneAndMixedCaseArcs_ExtractPack_RoundTripsContent()
         {
             var relativeArchives = new[]
             {
@@ -96,6 +96,55 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 TestArcFile.AssertLayout(repacked);
                 AssertRoundTripMatches(original, repacked);
             }
+        }
+
+        [Re0Fact]
+        public void LoctblArc_ExtractPackWithBase_IsByteIdentical()
+        {
+            var loctblPath = Path.Combine(Re0FactAttribute.GameDirectory, "nativePC", "arc", "arrange", "loctbl.arc");
+            var originalBytes = File.ReadAllBytes(loctblPath);
+            var original = new ArcFile(originalBytes);
+
+            using var temp = new TempDirectory();
+            var extractDir = Path.Combine(temp.Root, "loctbl_base");
+            var (extractCode, _, extractErr) = RunCli("extract", loctblPath, "-o", extractDir, "--quiet");
+            Assert.Equal(0, extractCode);
+            Assert.Equal(string.Empty, extractErr);
+
+            var repackedPath = Path.Combine(temp.Root, "loctbl_identical.arc");
+            var (packCode, packOut, packErr) = RunCli("pack", extractDir, repackedPath, "--base", loctblPath, "--verify", "--json");
+            Assert.Equal(0, packCode);
+            Assert.Equal(string.Empty, packErr);
+            using (var doc = JsonDocument.Parse(packOut))
+            {
+                Assert.Equal(original.Count, doc.RootElement.GetProperty("reusedStreams").GetInt32());
+                Assert.True(doc.RootElement.GetProperty("verified").GetBoolean());
+            }
+
+            Assert.Equal(originalBytes, File.ReadAllBytes(repackedPath));
+
+            // Modify one extracted entry and verify untouched entries keep original zlib streams.
+            var entry0Path = Path.Combine(extractDir, original[0].FullPath.Replace('\\', Path.DirectorySeparatorChar));
+            var editedData = File.ReadAllBytes(entry0Path);
+            editedData[editedData.Length - 1] ^= 0xFF;
+            File.WriteAllBytes(entry0Path, editedData);
+
+            var patchedPath = Path.Combine(temp.Root, "loctbl_patched.arc");
+            var (patchCode, patchOut, patchErr) = RunCli("pack", extractDir, patchedPath, "--base", loctblPath, "--verify", "--json");
+            Assert.Equal(0, patchCode);
+            Assert.Equal(string.Empty, patchErr);
+            using (var doc = JsonDocument.Parse(patchOut))
+            {
+                Assert.Equal(original.Count - 1, doc.RootElement.GetProperty("reusedStreams").GetInt32());
+                Assert.True(doc.RootElement.GetProperty("verified").GetBoolean());
+            }
+
+            var patched = new ArcFile(File.ReadAllBytes(patchedPath));
+            TestArcFile.AssertLayout(patched);
+            Assert.Equal(original.Count, patched.Count);
+            Assert.Equal(editedData, patched.GetFileData(0).ToArray());
+            for (var i = 1; i < original.Count; i++)
+                Assert.Equal(original.GetCompressedData(i).ToArray(), patched.GetCompressedData(i).ToArray());
         }
 
         [Re0Fact]

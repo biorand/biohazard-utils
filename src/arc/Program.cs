@@ -81,7 +81,7 @@ namespace IntelOrca.Biohazard.Arc
                     .WithData(io)
                     .WithDescription("Pack a directory into an MT Framework ARC v7 archive")
                     .WithExample(new[] { "pack", "loctbl", "loctbl.arc" })
-                    .WithExample(new[] { "pack", "loctbl", "loctbl.arc", "--verify" });
+                    .WithExample(new[] { "pack", "loctbl", "loctbl.arc", "--base", "orig.arc", "--verify" });
             });
             return app;
         }
@@ -196,6 +196,10 @@ namespace IntelOrca.Biohazard.Arc
             [Description("Path to an ARC manifest JSON file")]
             public string? ManifestPath { get; set; }
 
+            [CommandOption("--base <archive>")]
+            [Description("Original .arc archive to reuse unchanged compressed streams from (enables byte-identical repack)")]
+            public string? BaseArchivePath { get; set; }
+
             [CommandOption("--no-manifest")]
             [Description("Ignore .arc-manifest.json even if present in the input directory")]
             public bool NoManifest { get; set; }
@@ -236,6 +240,7 @@ namespace IntelOrca.Biohazard.Arc
             ArcTool.Pack(settings.InputDirectory, settings.OutputPath, new ArcPackOptions
             {
                 ManifestPath = settings.ManifestPath,
+                BaseArchivePath = settings.BaseArchivePath,
                 NoManifest = settings.NoManifest,
                 IncludeUnlisted = settings.IncludeUnlisted,
                 DefaultFlags = defaultFlags,

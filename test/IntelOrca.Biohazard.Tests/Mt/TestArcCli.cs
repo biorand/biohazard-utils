@@ -1,6 +1,8 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -292,6 +294,126 @@ namespace IntelOrca.Biohazard.Tests.Mt
         }
 
         [Fact]
+        public void Extract_RejectsDuplicatePathAndTypeEntries()
+        {
+            using var temp = new TempDirectory();
+            var arcPath = temp.PathOf("dup.arc");
+            var raw = BuildRawArc(
+                (@"a\b", TexHash, Encoding.ASCII.GetBytes("first")),
+                (@"a\b", TexHash, Encoding.ASCII.GetBytes("second")));
+            File.WriteAllBytes(arcPath, raw);
+
+            var outDir = temp.PathOf("out_dup");
+            var (code, _, stderr) = RunCli("extract", arcPath, "-o", outDir);
+            Assert.NotEqual(0, code);
+            Assert.Contains("both extract to", stderr);
+            Assert.False(Directory.Exists(outDir));
+        }
+
+        [Fact]
+        public void Extract_RejectsCaseOnlyPathCollision()
+        {
+            using var temp = new TempDirectory();
+            var arcPath = temp.PathOf("case.arc");
+            var raw = BuildRawArc(
+                (@"a\B", TexHash, Encoding.ASCII.GetBytes("upper")),
+                (@"a\b", TexHash, Encoding.ASCII.GetBytes("lower")));
+            File.WriteAllBytes(arcPath, raw);
+
+            var outDir = temp.PathOf("out_case");
+            var (code, _, stderr) = RunCli("extract", arcPath, "-o", outDir);
+            Assert.NotEqual(0, code);
+            Assert.Contains("both extract to", stderr);
+            Assert.False(Directory.Exists(outDir));
+        }
+
+        [Fact]
+        public void Extract_RejectsFileDirectoryClash()
+        {
+            using var temp = new TempDirectory();
+
+            var cases = new[]
+            {
+                ("file_then_dir", new[] { (@"a", TexHash, "file"), (@"a.tex\b", TexHash, "nested") }),
+                ("dir_then_file", new[] { (@"a.tex\b", TexHash, "nested"), (@"a", TexHash, "file") }),
+                ("case_clash", new[] { (@"A", TexHash, "file"), (@"a.tex\b", TexHash, "nested") })
+            };
+
+            foreach (var (name, spec) in cases)
+            {
+                var arcPath = temp.PathOf(name + ".arc");
+                var entries = spec.Select(x => (x.Item1, x.Item2, Encoding.ASCII.GetBytes(x.Item3))).ToArray();
+                File.WriteAllBytes(arcPath, BuildRawArc(entries));
+
+                var outDir = temp.PathOf("out_" + name);
+                var (code, _, stderr) = RunCli("extract", arcPath, "-o", outDir);
+                Assert.NotEqual(0, code);
+                Assert.Contains("conflicts with a directory path", stderr);
+                Assert.False(Directory.Exists(outDir));
+            }
+        }
+
+        [Fact]
+        public void Pack_WithBaseArchive_UnchangedIsByteIdentical_AndModifiedReusesUntouchedStreams()
+        {
+            using var temp = new TempDirectory();
+            var srcPath = temp.PathOf("base.arc");
+
+            // Use NoCompression in the base archive so byte equality proves streams were reused, not recompressed.
+            var builder = new ArcFile.Builder { CompressionLevel = CompressionLevel.NoCompression };
+            builder.Add(@"effect\dds\tx0001", TexHash, Encoding.ASCII.GetBytes("hello hello hello hello"));
+            builder.Add(@"misc\custom", UnknownHash, Encoding.ASCII.GetBytes("custom payload custom payload"));
+            builder.Entries[1].Flags = 0x20000000;
+            builder.Add(@"model\em00", MrlHash, Encoding.ASCII.GetBytes("material material material"));
+            var srcArc = builder.ToArcFile();
+            var srcBytes = srcArc.Data.ToArray();
+            File.WriteAllBytes(srcPath, srcBytes);
+
+            var extractDir = temp.PathOf("unpacked");
+            var (extractCode, _, extractErr) = RunCli("extract", srcPath, "-o", extractDir, "--quiet");
+            Assert.Equal(0, extractCode);
+            Assert.Equal(string.Empty, extractErr);
+
+            // Unchanged extract -> pack with --base must be byte-for-byte identical.
+            var identicalPath = temp.PathOf("identical.arc");
+            var (packCode, packOut, packErr) = RunCli("pack", extractDir, identicalPath, "--base", srcPath, "--verify", "--json");
+            Assert.Equal(0, packCode);
+            Assert.Equal(string.Empty, packErr);
+            using (var doc = JsonDocument.Parse(packOut))
+            {
+                Assert.Equal(srcPath, doc.RootElement.GetProperty("baseArchive").GetString());
+                Assert.Equal(3, doc.RootElement.GetProperty("reusedStreams").GetInt32());
+                Assert.True(doc.RootElement.GetProperty("verified").GetBoolean());
+            }
+            Assert.Equal(srcBytes, File.ReadAllBytes(identicalPath));
+
+            // Edit one file: untouched entries keep original compressed bytes; modified entry recompresses.
+            var editedPayload = Encoding.ASCII.GetBytes("modified entry content");
+            File.WriteAllBytes(Path.Combine(extractDir, "misc", "custom.1234ABCD"), editedPayload);
+
+            var modifiedPath = temp.PathOf("modified.arc");
+            var (modCode, modOut, modErr) = RunCli("pack", extractDir, modifiedPath, "--base", srcPath, "--verify", "--json");
+            Assert.Equal(0, modCode);
+            Assert.Equal(string.Empty, modErr);
+            using (var doc = JsonDocument.Parse(modOut))
+            {
+                Assert.Equal(2, doc.RootElement.GetProperty("reusedStreams").GetInt32());
+                Assert.True(doc.RootElement.GetProperty("verified").GetBoolean());
+            }
+
+            var modifiedArc = new ArcFile(modifiedPath);
+            TestArcFile.AssertLayout(modifiedArc);
+            Assert.Equal(srcArc.GetCompressedData(0).ToArray(), modifiedArc.GetCompressedData(0).ToArray());
+            Assert.Equal(editedPayload, modifiedArc.GetFileData(1).ToArray());
+            Assert.Equal(0x20000000u, modifiedArc[1].Flags);
+            Assert.Equal(srcArc.GetCompressedData(2).ToArray(), modifiedArc.GetCompressedData(2).ToArray());
+
+            var (missingCode, _, missingErr) = RunCli("pack", extractDir, temp.PathOf("fail.arc"), "--base", temp.PathOf("nope.arc"));
+            Assert.NotEqual(0, missingCode);
+            Assert.Contains("Base archive not found", missingErr);
+        }
+
+        [Fact]
         public void Pack_WithoutManifest_AndIncludeUnlisted_AndCompressionLevels()
         {
             using var temp = new TempDirectory();
@@ -443,6 +565,43 @@ namespace IntelOrca.Biohazard.Tests.Mt
             var arc = builder.ToArcFile();
             File.WriteAllBytes(path, arc.Data.ToArray());
             return arc;
+        }
+
+        private static byte[] BuildRawArc(params (string Path, uint TypeHash, byte[] Data)[] entries)
+        {
+            var streams = new byte[entries.Length][];
+            long totalPayload = 0;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var single = new ArcFile.Builder();
+                single.Add("entry", entries[i].TypeHash, entries[i].Data);
+                var singleArc = single.ToArcFile();
+                streams[i] = singleArc.GetCompressedData(0).ToArray();
+                totalPayload += streams[i].Length;
+            }
+
+            var tableEnd = ArcFile.HeaderSize + entries.Length * ArcFile.EntrySize;
+            var dataStart = (tableEnd + ArcFile.DataAlignment - 1) / ArcFile.DataAlignment * ArcFile.DataAlignment;
+            var result = new byte[dataStart + totalPayload];
+            var span = result.AsSpan();
+            BinaryPrimitives.WriteUInt32LittleEndian(span, ArcFile.Magic);
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(4), ArcFile.DefaultVersion);
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(6), (ushort)entries.Length);
+
+            var offset = dataStart;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var e = span.Slice(ArcFile.HeaderSize + i * ArcFile.EntrySize, ArcFile.EntrySize);
+                Encoding.ASCII.GetBytes(entries[i].Path).CopyTo(e.Slice(0, ArcFile.PathSize));
+                BinaryPrimitives.WriteUInt32LittleEndian(e.Slice(64), entries[i].TypeHash);
+                BinaryPrimitives.WriteUInt32LittleEndian(e.Slice(68), (uint)streams[i].Length);
+                BinaryPrimitives.WriteUInt32LittleEndian(e.Slice(72), (uint)entries[i].Data.Length | ArcEntry.DefaultFlags);
+                BinaryPrimitives.WriteUInt32LittleEndian(e.Slice(76), (uint)offset);
+                streams[i].CopyTo(result, offset);
+                offset += streams[i].Length;
+            }
+
+            return result;
         }
 
         private static (int ExitCode, string StdOut, string StdErr) RunCli(params string[] args)
