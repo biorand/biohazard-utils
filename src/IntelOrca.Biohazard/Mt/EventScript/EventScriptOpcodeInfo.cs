@@ -133,6 +133,12 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             }
         }
 
+        public static bool HasCameraCut(EventScriptOpcode opcode)
+        {
+            return opcode == EventScriptOpcode.door_camera ||
+                   opcode == EventScriptOpcode.UpCutDoor_Camera;
+        }
+
         public static bool IsBranchOpcode(EventScriptOpcode opcode)
         {
             var info = TryGetInfo((ushort)opcode);

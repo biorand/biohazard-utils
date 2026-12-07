@@ -219,6 +219,24 @@ namespace IntelOrca.Biohazard.Mt.EventScript
 
         public bool HasBranchTarget => Info.HasBranchTarget;
         public bool IsDoor => EventScriptOpcodes.IsDoorOpcode(Opcode);
+        public bool HasCameraCut => EventScriptOpcodes.HasCameraCut(Opcode);
+
+        public EventScriptDoorTarget DoorTarget
+        {
+            get => new EventScriptDoorTarget(TargetRoomId, TargetEntry);
+            set => SetDoorTarget(value);
+        }
+
+        public void SetDoorTarget(ushort targetRoomId, byte targetEntry)
+        {
+            TargetRoomId = targetRoomId;
+            TargetEntry = targetEntry;
+        }
+
+        public void SetDoorTarget(EventScriptDoorTarget target)
+        {
+            SetDoorTarget(target.RoomId, target.Entry);
+        }
 
         public ushort TargetRoomId
         {
