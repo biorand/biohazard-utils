@@ -137,15 +137,57 @@ namespace IntelOrca.Biohazard.Mt.EventScript
         /// </summary>
         public IReadOnlyList<EventScriptDoorInfo> GetDoors()
         {
-            var doorTriggers = new Dictionary<int, List<int>>();
+            var doorTriggers = BuildDoorTriggerLookup();
+            if (doorTriggers.Count == 0)
+                return Array.Empty<EventScriptDoorInfo>();
+
+            var result = new List<EventScriptDoorInfo>(doorTriggers.Count);
+            for (var i = 0; i < _instructions.Length; i++)
+            {
+                if (doorTriggers.TryGetValue(i, out var triggers))
+                    result.Add(new EventScriptDoorInfo(i, _instructions[i], triggers));
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Analyzes one trigger's reachable control-flow graph, doors, flags, items, and character checks.
+        /// </summary>
+        public EventScriptTriggerAnalysis AnalyzeTrigger(int triggerIndex)
+        {
+            if ((uint)triggerIndex >= (uint)_triggers.Length)
+                throw new ArgumentOutOfRangeException(nameof(triggerIndex));
+
+            var doorTriggers = BuildDoorTriggerLookup();
+            return EventScriptTriggerAnalysis.Analyze(this, triggerIndex, doorTriggers);
+        }
+
+        /// <summary>
+        /// Analyzes every trigger in <see cref="Triggers"/> in table order.
+        /// </summary>
+        public IReadOnlyList<EventScriptTriggerAnalysis> AnalyzeTriggers()
+        {
+            if (_triggers.Length == 0)
+                return Array.Empty<EventScriptTriggerAnalysis>();
+
+            var doorTriggers = BuildDoorTriggerLookup();
+            var result = new EventScriptTriggerAnalysis[_triggers.Length];
+            for (var i = 0; i < _triggers.Length; i++)
+                result[i] = EventScriptTriggerAnalysis.Analyze(this, i, doorTriggers);
+            return result;
+        }
+
+        internal Dictionary<int, int[]> BuildDoorTriggerLookup()
+        {
+            var raw = new Dictionary<int, List<int>>();
             for (var i = 0; i < _instructions.Length; i++)
             {
                 if (_instructions[i].IsDoor)
-                    doorTriggers.Add(i, new List<int>());
+                    raw.Add(i, new List<int>());
             }
 
-            if (doorTriggers.Count == 0)
-                return Array.Empty<EventScriptDoorInfo>();
+            if (raw.Count == 0)
+                return new Dictionary<int, int[]>(0);
 
             var visited = new bool[_instructions.Length];
             var stack = new Stack<int>();
@@ -162,46 +204,51 @@ namespace IntelOrca.Biohazard.Mt.EventScript
 
                 Array.Clear(visited, 0, visited.Length);
                 stack.Clear();
-                stack.Push(startIndex);
+                CollectReachableInstructionIndices(startIndex, visited, stack);
 
-                while (stack.Count > 0)
+                for (var i = 0; i < visited.Length; i++)
                 {
-                    var idx = stack.Pop();
-                    if ((uint)idx >= (uint)_instructions.Length || visited[idx])
-                        continue;
-
-                    visited[idx] = true;
-                    var insn = _instructions[idx];
-                    if (insn.IsDoor)
-                        doorTriggers[idx].Add(t);
-
-                    if (insn.HasBranchTarget)
-                    {
-                        var targetOffset = insn.BranchTargetOffset!.Value;
-                        if (targetOffset != 0 && targetOffset <= int.MaxValue)
-                        {
-                            var targetIndex = IndexOfInstructionAtOffset((int)targetOffset);
-                            if (targetIndex != -1 && !visited[targetIndex])
-                                stack.Push(targetIndex);
-                        }
-                    }
-
-                    if (!EventScriptOpcodes.IsTerminatorOpcode(insn.Opcode) &&
-                        idx + 1 < _instructions.Length &&
-                        !visited[idx + 1])
-                    {
-                        stack.Push(idx + 1);
-                    }
+                    if (visited[i] && raw.TryGetValue(i, out var triggers))
+                        triggers.Add(t);
                 }
             }
 
-            var result = new List<EventScriptDoorInfo>(doorTriggers.Count);
-            for (var i = 0; i < _instructions.Length; i++)
-            {
-                if (doorTriggers.TryGetValue(i, out var triggers))
-                    result.Add(new EventScriptDoorInfo(i, _instructions[i], triggers.ToArray()));
-            }
+            var result = new Dictionary<int, int[]>(raw.Count);
+            foreach (var kvp in raw)
+                result.Add(kvp.Key, kvp.Value.ToArray());
             return result;
+        }
+
+        internal void CollectReachableInstructionIndices(int startIndex, bool[] visited, Stack<int> stack)
+        {
+            stack.Push(startIndex);
+            while (stack.Count > 0)
+            {
+                var idx = stack.Pop();
+                if ((uint)idx >= (uint)_instructions.Length || visited[idx])
+                    continue;
+
+                visited[idx] = true;
+                var insn = _instructions[idx];
+
+                if (insn.HasBranchTarget)
+                {
+                    var targetOffset = insn.BranchTargetOffset!.Value;
+                    if (targetOffset != 0 && targetOffset <= int.MaxValue)
+                    {
+                        var targetIndex = IndexOfInstructionAtOffset((int)targetOffset);
+                        if (targetIndex != -1 && !visited[targetIndex])
+                            stack.Push(targetIndex);
+                    }
+                }
+
+                if (!EventScriptOpcodes.IsTerminatorOpcode(insn.Opcode) &&
+                    idx + 1 < _instructions.Length &&
+                    !visited[idx + 1])
+                {
+                    stack.Push(idx + 1);
+                }
+            }
         }
 
         public EventScriptFile PatchDoorAtOffset(
