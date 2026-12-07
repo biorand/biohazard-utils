@@ -113,6 +113,8 @@ namespace IntelOrca.Biohazard.Mt.EventScript
         public uint? BranchTargetOffset => ReadBranchTargetOffset(Info, Span);
 
         public bool IsDoor => EventScriptOpcodes.IsDoorOpcode(Opcode);
+        public bool HasCameraCut => EventScriptOpcodes.HasCameraCut(Opcode);
+        public EventScriptDoorTarget DoorTarget => new EventScriptDoorTarget(TargetRoomId, TargetEntry);
 
         public ushort TargetRoomId
         {

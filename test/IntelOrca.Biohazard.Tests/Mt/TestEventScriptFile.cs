@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.EventScript;
 using Xunit;
 
@@ -552,6 +553,182 @@ namespace IntelOrca.Biohazard.Tests.Mt
             // Trailing truncated byte
             var trailingByte = valid.Concat(new byte[] { 0x00 }).ToArray();
             Assert.Throws<InvalidDataException>(() => new EventScriptFile(trailingByte));
+        }
+
+        [Fact]
+        public void DoorPatching_InPlace_PreservesLengthAndUntouchedBytes()
+        {
+            var raw = CreateSyntheticBes2();
+            var file = new EventScriptFile(raw);
+
+            var doors = file.GetDoors();
+            Assert.Equal(2, doors.Count);
+
+            Assert.Equal(0x5B, doors[0].Offset);
+            Assert.Equal(EventScriptOpcode.door, doors[0].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(12, 2), doors[0].Target);
+            Assert.Equal((ushort)4, doors[0].DoorModelId);
+            Assert.Equal((ushort)1, doors[0].DoorDirection);
+            Assert.Null(doors[0].CameraCut);
+            Assert.Equal(new[] { 0, 1 }, doors[0].TriggerIndices);
+
+            Assert.Equal(0x64, doors[1].Offset);
+            Assert.Equal(EventScriptOpcode.door_camera, doors[1].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(17, 1), doors[1].Target);
+            Assert.Equal((ushort)4, doors[1].CameraCut);
+            Assert.Equal(new[] { 0, 1 }, doors[1].TriggerIndices);
+
+            var patched = file.PatchDoorAtOffset(0x5B, new EventScriptDoorTarget(5, 0));
+            var after = patched.Data.ToArray();
+            Assert.Equal(raw.Length, after.Length);
+
+            var changed = Enumerable.Range(0, raw.Length).Where(i => raw[i] != after[i]).ToArray();
+            Assert.Equal(new[] { 0x5B + 3, 0x5B + 4 }, changed);
+
+            var patchedDoors = patched.GetDoors();
+            Assert.Equal(new EventScriptDoorTarget(5, 0), patchedDoors[0].Target);
+            Assert.Equal((ushort)4, patchedDoors[0].DoorModelId);
+            Assert.Equal((ushort)1, patchedDoors[0].DoorDirection);
+            Assert.Equal(new EventScriptDoorTarget(17, 1), patchedDoors[1].Target);
+            Assert.Equal((ushort)4, patchedDoors[1].CameraCut);
+        }
+
+        [Fact]
+        public void DoorPatching_CameraCutConversion_RelocatesTriggersAndBranches()
+        {
+            var raw = CreateSyntheticBes2();
+            var builder = new EventScriptFile(raw).ToBuilder();
+
+            // Point a branch directly at the door_camera instruction so retargeting is exercised
+            var origDoorCam = builder.Instructions[6];
+            var extraJump = EventScriptBuilderInstruction.CreateBranch(EventScriptOpcode.je, origDoorCam);
+            builder.Instructions.Insert(0, extraJump);
+            var baseline = builder.ToEventScriptFile();
+            var doorCamOff = baseline.Instructions[7].Offset;
+            var doorOff = baseline.Instructions[6].Offset;
+
+            // 1. Convert door_camera -> door (-2 bytes)
+            var cleared = baseline.PatchDoorAtOffset(doorCamOff, new EventScriptDoorTarget(5, 0), clearCameraCut: true);
+            Assert.Equal(baseline.Data.Length - 2, cleared.Data.Length);
+            Assert.Equal(EventScriptOpcode.door, cleared.Instructions[7].Opcode);
+            Assert.False(cleared.Instructions[7].HasCameraCut);
+            Assert.Equal(new EventScriptDoorTarget(5, 0), cleared.Instructions[7].DoorTarget);
+            Assert.Equal((ushort)5, cleared.Instructions[7].DoorModelId);
+            Assert.Equal((ushort)0, cleared.Instructions[7].DoorDirection);
+            Assert.Equal((uint)cleared.Instructions[7].Offset, cleared.Instructions[0].BranchTargetOffset);
+            Assert.Equal((uint)cleared.Instructions[15].Offset, cleared.Instructions[2].BranchTargetOffset); // je -> exit
+            Assert.Equal((uint)cleared.Instructions[17].Offset, cleared.Instructions[14].BranchTargetOffset); // EventExec -> ret
+
+            // 2. Convert door -> door_camera (+2 bytes), preserving Trigger 1 targeting doorOff
+            var addedCut = baseline.PatchDoorAtOffset(doorOff, new EventScriptDoorTarget(36, 3), cameraCut: 9);
+            Assert.Equal(baseline.Data.Length + 2, addedCut.Data.Length);
+            Assert.Equal(EventScriptOpcode.door_camera, addedCut.Instructions[6].Opcode);
+            Assert.True(addedCut.Instructions[6].HasCameraCut);
+            Assert.Equal((ushort)9, addedCut.Instructions[6].CameraCut);
+            Assert.Equal(new EventScriptDoorTarget(36, 3), addedCut.Instructions[6].DoorTarget);
+            Assert.Equal((uint)addedCut.Instructions[6].Offset, addedCut.Triggers[1].CodeOffset);
+            Assert.Equal((uint)addedCut.Instructions[15].Offset, addedCut.Instructions[2].BranchTargetOffset);
+
+            // 3. UpCutDoor <-> UpCutDoor_Camera preserves operands 4 and 5
+            var upBuilder = new EventScriptFile.Builder();
+            var upDoor = new EventScriptBuilderInstruction(EventScriptOpcode.UpCutDoor)
+            {
+                TargetRoomId = 10,
+                TargetEntry = 1,
+                DoorModelId = 20,
+                DoorDirection = 1,
+            };
+            upDoor.SetByte(4, 3);
+            upDoor.SetInt16(5, -12);
+            var end = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            upBuilder.Instructions.Add(upDoor);
+            upBuilder.Instructions.Add(end);
+            upBuilder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.DoorInteract, upDoor, 0, 0));
+
+            var convertedUpCam = upBuilder.PatchDoor(upDoor, new EventScriptDoorTarget(11, 2), cameraCut: 6);
+            var upCamFile = upBuilder.ToEventScriptFile();
+            Assert.Equal(EventScriptOpcode.UpCutDoor_Camera, upCamFile.Instructions[0].Opcode);
+            Assert.Equal((byte)3, upCamFile.Instructions[0].GetByte(4));
+            Assert.Equal((short)-12, upCamFile.Instructions[0].GetInt16(5));
+            Assert.Equal((ushort)6, upCamFile.Instructions[0].CameraCut);
+            Assert.Equal((uint)upCamFile.Instructions[0].Offset, upCamFile.Triggers[0].CodeOffset);
+
+            upBuilder.PatchDoor(convertedUpCam, new EventScriptDoorTarget(12, 0), clearCameraCut: true);
+            var upPlainFile = upBuilder.ToEventScriptFile();
+            Assert.Equal(EventScriptOpcode.UpCutDoor, upPlainFile.Instructions[0].Opcode);
+            Assert.Equal((byte)3, upPlainFile.Instructions[0].GetByte(4));
+            Assert.Equal((short)-12, upPlainFile.Instructions[0].GetInt16(5));
+            Assert.Equal(new EventScriptDoorTarget(12, 0), upPlainFile.Instructions[0].DoorTarget);
+
+            // 4. door_no_fade_out rejects cameraCut, preserves opcode when clearCameraCut=true
+            var noFadeBuilder = new EventScriptFile.Builder();
+            var noFade = EventScriptBuilderInstruction.CreateDoorNoFadeOut(14, 1, 111, 0);
+            noFadeBuilder.Instructions.Add(noFade);
+            noFadeBuilder.Instructions.Add(new EventScriptBuilderInstruction(EventScriptOpcode.exit));
+            Assert.Throws<InvalidOperationException>(() => noFadeBuilder.PatchDoor(noFade, new EventScriptDoorTarget(15, 0), cameraCut: 1));
+            noFadeBuilder.PatchDoor(noFade, new EventScriptDoorTarget(15, 0), clearCameraCut: true);
+            Assert.Equal(EventScriptOpcode.door_no_fade_out, noFadeBuilder.ToEventScriptFile().Instructions[0].Opcode);
+        }
+
+        [Fact]
+        public void DoorPatching_BatchSwap_NoCascade_And_SceneArcHelper()
+        {
+            var builder = new EventScriptFile.Builder();
+            var d1 = EventScriptBuilderInstruction.CreateDoor(1, 0, 10, 0);
+            var d2 = EventScriptBuilderInstruction.CreateDoor(2, 1, 20, 1);
+            var end = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            builder.Instructions.AddRange(new[] { d1, d2, end });
+            builder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.DoorInteract, d1, 0, 0));
+            builder.Triggers.Add(new EventScriptBuilderTrigger(EventScriptConditionType.DoorInteract, d2, 1, 0));
+
+            var reachable = builder.FindDoorsReachableFromTrigger(1);
+            Assert.Same(d2, Assert.Single(reachable));
+
+            var swapMap = new Dictionary<EventScriptDoorTarget, EventScriptDoorTarget>
+            {
+                [new EventScriptDoorTarget(1, 0)] = new EventScriptDoorTarget(2, 1),
+                [new EventScriptDoorTarget(2, 1)] = new EventScriptDoorTarget(1, 0),
+            };
+            Assert.Equal(2, builder.PatchDoors(swapMap));
+
+            var script = builder.ToEventScriptFile();
+            Assert.Equal(new EventScriptDoorTarget(2, 1), script.Instructions[0].DoorTarget);
+            Assert.Equal(new EventScriptDoorTarget(1, 0), script.Instructions[1].DoorTarget);
+
+            // Scene ARC round-trip helper
+            var arcBuilder = new ArcFile.Builder();
+            arcBuilder.Add(@"event\tr02.bes2", script.Data);
+            var arc = arcBuilder.ToArcFile();
+            Assert.True(EventScriptSceneArc.ContainsScript(arc, "tr02"));
+            Assert.True(EventScriptSceneArc.ContainsScript(arc, @"event\tr02.bes2"));
+            Assert.False(EventScriptSceneArc.ContainsScript(arc, "tr99"));
+
+            var patchedArc = EventScriptSceneArc.PatchDoorsInSceneArc(arc, "tr02", b =>
+            {
+                Assert.Equal(1, b.PatchDoorsByTarget(new EventScriptDoorTarget(2, 1), new EventScriptDoorTarget(4, 0)));
+            });
+            var patchedScript = EventScriptSceneArc.ReadScript(patchedArc, "tr02");
+            Assert.Equal(new EventScriptDoorTarget(4, 0), patchedScript.Instructions[0].DoorTarget);
+            Assert.Equal(new EventScriptDoorTarget(1, 0), patchedScript.Instructions[1].DoorTarget);
+        }
+
+        [Fact]
+        public void DoorPatching_Validation_Throws()
+        {
+            var builder = new EventScriptFile.Builder();
+            var nop = new EventScriptBuilderInstruction(EventScriptOpcode.nop);
+            var door = EventScriptBuilderInstruction.CreateDoor(5, 0, 12, 0);
+            var orphanDoor = EventScriptBuilderInstruction.CreateDoor(6, 0, 13, 0);
+            var end = new EventScriptBuilderInstruction(EventScriptOpcode.exit);
+            builder.Instructions.AddRange(new[] { nop, door, end });
+
+            Assert.Throws<ArgumentException>(() => builder.PatchDoor(nop, new EventScriptDoorTarget(1, 0)));
+            Assert.Throws<ArgumentException>(() => builder.PatchDoor(door, new EventScriptDoorTarget(1, 0), cameraCut: 0, clearCameraCut: true));
+            Assert.Throws<ArgumentException>(() => builder.PatchDoor(orphanDoor, new EventScriptDoorTarget(1, 0)));
+            Assert.Throws<ArgumentException>(() => builder.PatchDoorAtOffset(EventScriptFile.HeaderSize, new EventScriptDoorTarget(1, 0)));
+            Assert.Throws<ArgumentException>(() => builder.PatchDoorAtOffset(0x9999, new EventScriptDoorTarget(1, 0)));
+            Assert.Throws<ArgumentException>(() => builder.ReplaceInstruction(orphanDoor, end));
+            Assert.Throws<InvalidOperationException>(() => builder.ReplaceInstruction(nop, end));
         }
     }
 }

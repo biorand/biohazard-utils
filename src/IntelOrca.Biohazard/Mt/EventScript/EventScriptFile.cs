@@ -120,6 +120,116 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             return EventScriptDisassembler.Disassemble(this, options);
         }
 
+        public IReadOnlyList<EventScriptInstruction> GetDoorInstructions()
+        {
+            var doors = new List<EventScriptInstruction>();
+            for (var i = 0; i < _instructions.Length; i++)
+            {
+                if (_instructions[i].IsDoor)
+                    doors.Add(_instructions[i]);
+            }
+            return doors;
+        }
+
+        /// <summary>
+        /// Enumerates all door instructions in file order together with the sorted list of
+        /// trigger indices whose control-flow graph can reach each door.
+        /// </summary>
+        public IReadOnlyList<EventScriptDoorInfo> GetDoors()
+        {
+            var doorTriggers = new Dictionary<int, List<int>>();
+            for (var i = 0; i < _instructions.Length; i++)
+            {
+                if (_instructions[i].IsDoor)
+                    doorTriggers.Add(i, new List<int>());
+            }
+
+            if (doorTriggers.Count == 0)
+                return Array.Empty<EventScriptDoorInfo>();
+
+            var visited = new bool[_instructions.Length];
+            var stack = new Stack<int>();
+
+            for (var t = 0; t < _triggers.Length; t++)
+            {
+                var trigger = _triggers[t];
+                if (trigger.IsDisabled || trigger.CodeOffset > int.MaxValue)
+                    continue;
+
+                var startIndex = IndexOfInstructionAtOffset((int)trigger.CodeOffset);
+                if (startIndex == -1)
+                    continue;
+
+                Array.Clear(visited, 0, visited.Length);
+                stack.Clear();
+                stack.Push(startIndex);
+
+                while (stack.Count > 0)
+                {
+                    var idx = stack.Pop();
+                    if ((uint)idx >= (uint)_instructions.Length || visited[idx])
+                        continue;
+
+                    visited[idx] = true;
+                    var insn = _instructions[idx];
+                    if (insn.IsDoor)
+                        doorTriggers[idx].Add(t);
+
+                    if (insn.HasBranchTarget)
+                    {
+                        var targetOffset = insn.BranchTargetOffset!.Value;
+                        if (targetOffset != 0 && targetOffset <= int.MaxValue)
+                        {
+                            var targetIndex = IndexOfInstructionAtOffset((int)targetOffset);
+                            if (targetIndex != -1 && !visited[targetIndex])
+                                stack.Push(targetIndex);
+                        }
+                    }
+
+                    if (!EventScriptOpcodes.IsTerminatorOpcode(insn.Opcode) &&
+                        idx + 1 < _instructions.Length &&
+                        !visited[idx + 1])
+                    {
+                        stack.Push(idx + 1);
+                    }
+                }
+            }
+
+            var result = new List<EventScriptDoorInfo>(doorTriggers.Count);
+            for (var i = 0; i < _instructions.Length; i++)
+            {
+                if (doorTriggers.TryGetValue(i, out var triggers))
+                    result.Add(new EventScriptDoorInfo(i, _instructions[i], triggers.ToArray()));
+            }
+            return result;
+        }
+
+        public EventScriptFile PatchDoorAtOffset(
+            int offset,
+            EventScriptDoorTarget newTarget,
+            ushort? doorModelId = null,
+            ushort? doorDirection = null,
+            ushort? cameraCut = null,
+            bool clearCameraCut = false)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoorAtOffset(offset, newTarget, doorModelId, doorDirection, cameraCut, clearCameraCut);
+            return builder.ToEventScriptFile();
+        }
+
+        public EventScriptFile PatchDoorsByTarget(
+            EventScriptDoorTarget oldTarget,
+            EventScriptDoorTarget newTarget,
+            ushort? doorModelId = null,
+            ushort? doorDirection = null,
+            ushort? cameraCut = null,
+            bool clearCameraCut = false)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoorsByTarget(oldTarget, newTarget, doorModelId, doorDirection, cameraCut, clearCameraCut);
+            return builder.ToEventScriptFile();
+        }
+
         public Builder ToBuilder()
         {
             var builder = new Builder();

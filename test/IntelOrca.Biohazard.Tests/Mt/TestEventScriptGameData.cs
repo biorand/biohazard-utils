@@ -320,5 +320,288 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 }
             }
         }
+
+        /// <summary>
+        /// Audits all 249 main-game door opcodes (245 logical doors) and 93 Leech Hunter door opcodes
+        /// across all 152 loose .bes2 scripts, verifying CFG reachability, model/direction invariants,
+        /// and presence of every referenced d*.arc door archive.
+        /// </summary>
+        [Re0Fact]
+        public void InspectAllDoors_MainGameAndLeechHunter()
+        {
+            var doorArcDir = Path.Combine(Re0FactAttribute.GameDirectory, "nativePC", "arc", "game", "d");
+            var files = Directory.GetFiles(EventDirectory, "*.bes2").OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+            Assert.Equal(152, files.Length);
+
+            var mainOpcodeCount = 0;
+            var mainPlainCount = 0;
+            var mainCameraCount = 0;
+            var mainNoFadeCount = 0;
+            var mainModelZeroCount = 0;
+            var mainLogicalDoors = new Dictionary<(string Stem, EventScriptDoorTarget Target), List<EventScriptDoorInfo>>();
+
+            var lhOpcodeCount = 0;
+            var lhLogicalDoors = new HashSet<(string Stem, EventScriptDoorTarget Target)>();
+            var unreachableLhDoors = new List<(string Stem, int Offset, EventScriptDoorTarget Target)>();
+
+            foreach (var path in files)
+            {
+                var stem = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+                var isLh = IsLeechHunterScript(stem);
+                var script = new EventScriptFile(path);
+                var doors = script.GetDoors();
+
+                foreach (var door in doors)
+                {
+                    Assert.True(door.DoorDirection == 0 || door.DoorDirection == 1, $"{stem}.bes2 door at 0x{door.Offset:X4} has unexpected dir {door.DoorDirection}.");
+                    if (door.DoorModelId == 0)
+                        Assert.Equal((ushort)0, door.DoorDirection);
+
+                    var doorArcPath = Path.Combine(doorArcDir, $"d{door.DoorModelId:x2}.arc");
+                    Assert.True(File.Exists(doorArcPath), $"Missing door archive {doorArcPath} for {stem}.bes2 0x{door.Offset:X4}.");
+
+                    if (isLh)
+                    {
+                        lhOpcodeCount++;
+                        Assert.Equal(EventScriptOpcode.door, door.Opcode);
+                        Assert.True(lhLogicalDoors.Add((stem, door.Target)), $"Duplicate LH door {stem} -> {door.Target}.");
+                        if (door.TriggerIndices.Count == 0)
+                            unreachableLhDoors.Add((stem, door.Offset, door.Target));
+                    }
+                    else
+                    {
+                        Assert.True(door.TriggerIndices.Count > 0, $"{stem}.bes2 door at 0x{door.Offset:X4} is unreachable from all triggers.");
+                        mainOpcodeCount++;
+                        if (door.DoorModelId == 0)
+                            mainModelZeroCount++;
+
+                        if (door.Opcode == EventScriptOpcode.door)
+                            mainPlainCount++;
+                        else if (door.Opcode == EventScriptOpcode.door_camera)
+                            mainCameraCount++;
+                        else if (door.Opcode == EventScriptOpcode.door_no_fade_out)
+                            mainNoFadeCount++;
+                        else
+                            Assert.Fail($"Unexpected door opcode {door.Opcode} in {stem}.bes2.");
+
+                        var key = (stem, door.Target);
+                        if (!mainLogicalDoors.TryGetValue(key, out var list))
+                        {
+                            list = new List<EventScriptDoorInfo>();
+                            mainLogicalDoors.Add(key, list);
+                        }
+                        list.Add(door);
+                    }
+                }
+            }
+
+            Assert.Equal(249, mainOpcodeCount);
+            Assert.Equal(245, mainPlainCount);
+            Assert.Equal(3, mainCameraCount);
+            Assert.Equal(1, mainNoFadeCount);
+            Assert.Equal(5, mainModelZeroCount);
+            Assert.Equal(245, mainLogicalDoors.Count);
+            Assert.Equal(93, lhOpcodeCount);
+            Assert.Equal(93, lhLogicalDoors.Count);
+            Assert.Equal(
+                new[]
+                {
+                    ("sh07b", 0x018E, new EventScriptDoorTarget(99, 0)),
+                    ("sh11b", 0x0160, new EventScriptDoorTarget(54, 0)),
+                    ("sh1db", 0x01DC, new EventScriptDoorTarget(45, 1)),
+                    ("sh1eb", 0x0134, new EventScriptDoorTarget(166, 0)),
+                },
+                unreachableLhDoors.ToArray());
+
+            var multiOpcodeKeys = mainLogicalDoors
+                .Where(kvp => kvp.Value.Count > 1)
+                .Select(kvp => kvp.Key)
+                .OrderBy(k => k.Stem, StringComparer.Ordinal)
+                .ToArray();
+
+            Assert.Equal(
+                new[]
+                {
+                    ("ch00", new EventScriptDoorTarget(131, 0)),
+                    ("ch04", new EventScriptDoorTarget(131, 0)),
+                    ("pl0b", new EventScriptDoorTarget(158, 0)),
+                    ("tr0f", new EventScriptDoorTarget(17, 0)),
+                },
+                multiOpcodeKeys);
+        }
+
+        [Re0Fact]
+        public void SceneArcVariants_MatchDuplicatedScripts()
+        {
+            Assert.Equal(
+                new[] { "tr02.arc", "tr10.arc", "tr1b.arc" },
+                EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "tr02").Select(Path.GetFileName).ToArray());
+
+            Assert.Equal(
+                new[] { "tr07.arc", "tr1f.arc" },
+                EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "tr07").Select(Path.GetFileName).ToArray());
+
+            Assert.Equal(
+                new[] { "tr08.arc", "tr15.arc", "tr22.arc" },
+                EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "tr08").Select(Path.GetFileName).ToArray());
+
+            Assert.Equal(
+                new[] { "sh00.arc", "sh0a.arc", "sh29.arc" },
+                EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "sh00").Select(Path.GetFileName).ToArray());
+
+            Assert.Equal(
+                new[] { "bt02.arc", "bt06.arc", "bt07.arc", "bt08.arc" },
+                EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "bt02").Select(Path.GetFileName).ToArray());
+        }
+
+        /// <summary>
+        /// End-to-end game-data tests for patching train doors across every scene .arc sharing each script:
+        /// 1) tr02 -> tr05:0 rewired to tr04:0 (tr02.arc, tr10.arc, tr1b.arc)
+        /// 2) tr07 -> tr06:1 rewired to tr05:0 (tr07.arc, tr1f.arc)
+        /// 3) tr0f -> tr11:0 multi-opcode door_camera converted to door (tr0f.arc, tr21.arc)
+        /// </summary>
+        [Re0Fact]
+        public void EndToEnd_PatchTrainDoorsInSceneArcs()
+        {
+            // Case 1: tr02 -> tr05:0 rewired to tr04:0 across tr02.arc, tr10.arc, tr1b.arc
+            var tr02ArcPaths = EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "tr02");
+            Assert.Equal(3, tr02ArcPaths.Count);
+            foreach (var arcPath in tr02ArcPaths)
+            {
+                var originalArc = new ArcFile(arcPath);
+                var originalScript = EventScriptSceneArc.ReadScript(originalArc, "tr02");
+                var patchedArc = EventScriptSceneArc.PatchDoorsInSceneArc(originalArc, "tr02", builder =>
+                {
+                    var count = builder.PatchDoorsByTarget(new EventScriptDoorTarget(5, 0), new EventScriptDoorTarget(4, 0));
+                    Assert.Equal(1, count);
+                });
+
+                var reloadedArc = RoundTripArcThroughDisk(patchedArc, Path.GetFileName(arcPath));
+                AssertOtherArcEntriesUnchanged(originalArc, reloadedArc, EventScriptSceneArc.GetArchiveEntryPath("tr02"), EventScriptSceneArc.EventScriptTypeHash);
+
+                var patchedScript = EventScriptSceneArc.ReadScript(reloadedArc, "tr02");
+                Assert.Equal(originalScript.Data.Length, patchedScript.Data.Length);
+                var changed = DiffOffsets(originalScript.Data.Span, patchedScript.Data.Span);
+                Assert.Equal(new[] { 0x03CF + 3 }, changed); // tr02 0x03CF: room 5 -> 4 (entry stays 0)
+
+                var doors = patchedScript.GetDoors();
+                Assert.Equal(5, doors.Count);
+                Assert.Equal(new EventScriptDoorTarget(4, 0), doors[4].Target);
+                Assert.Equal((ushort)12, doors[4].DoorModelId);
+                Assert.Equal((ushort)0, doors[4].DoorDirection);
+            }
+
+            // Case 2: tr07 -> tr06:1 rewired to tr05:0 across tr07.arc and tr1f.arc
+            var tr07ArcPaths = EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "tr07");
+            Assert.Equal(2, tr07ArcPaths.Count);
+            foreach (var arcPath in tr07ArcPaths)
+            {
+                var originalArc = new ArcFile(arcPath);
+                var originalScript = EventScriptSceneArc.ReadScript(originalArc, "tr07");
+                var patchedArc = EventScriptSceneArc.PatchDoorsInSceneArc(originalArc, "tr07", builder =>
+                {
+                    var count = builder.PatchDoorsByTarget(new EventScriptDoorTarget(6, 1), new EventScriptDoorTarget(5, 0));
+                    Assert.Equal(1, count);
+                });
+
+                var reloadedArc = RoundTripArcThroughDisk(patchedArc, Path.GetFileName(arcPath));
+                AssertOtherArcEntriesUnchanged(originalArc, reloadedArc, EventScriptSceneArc.GetArchiveEntryPath("tr07"), EventScriptSceneArc.EventScriptTypeHash);
+
+                var patchedScript = EventScriptSceneArc.ReadScript(reloadedArc, "tr07");
+                Assert.Equal(originalScript.Data.Length, patchedScript.Data.Length);
+                var changed = DiffOffsets(originalScript.Data.Span, patchedScript.Data.Span);
+                Assert.Equal(new[] { 0x0120 + 3, 0x0120 + 4 }, changed); // tr07 0x0120: room 6->5, entry 1->0
+
+                var doors = patchedScript.GetDoors();
+                Assert.Equal(2, doors.Count);
+                Assert.Equal(new EventScriptDoorTarget(5, 0), doors[0].Target);
+                Assert.Equal((ushort)117, doors[0].DoorModelId);
+                Assert.Equal((ushort)1, doors[0].DoorDirection);
+                Assert.Equal(new EventScriptDoorTarget(8, 0), doors[1].Target);
+            }
+
+            // Case 3: Multi-opcode door_camera -> door conversion on tr0f.arc and tr21.arc
+            var tr0fArcPaths = EventScriptSceneArc.FindSceneArcsContainingScript(SceneArcDirectory, "tr0f");
+            Assert.Equal(2, tr0fArcPaths.Count);
+            foreach (var arcPath in tr0fArcPaths)
+            {
+                var originalArc = new ArcFile(arcPath);
+                var originalScript = EventScriptSceneArc.ReadScript(originalArc, "tr0f");
+                var patchedArc = EventScriptSceneArc.PatchDoorsInSceneArc(originalArc, "tr0f", builder =>
+                {
+                    var count = builder.PatchDoorsByTarget(
+                        new EventScriptDoorTarget(17, 0),
+                        new EventScriptDoorTarget(5, 0),
+                        clearCameraCut: true);
+                    Assert.Equal(2, count);
+                });
+
+                var reloadedArc = RoundTripArcThroughDisk(patchedArc, Path.GetFileName(arcPath));
+                AssertOtherArcEntriesUnchanged(originalArc, reloadedArc, EventScriptSceneArc.GetArchiveEntryPath("tr0f"), EventScriptSceneArc.EventScriptTypeHash);
+
+                var patchedScript = EventScriptSceneArc.ReadScript(reloadedArc, "tr0f");
+                Assert.Equal(originalScript.Data.Length - 4, patchedScript.Data.Length);
+                Assert.False(string.IsNullOrWhiteSpace(patchedScript.Disassemble()));
+                foreach (var insn in patchedScript.Instructions)
+                {
+                    if (insn.HasBranchTarget && insn.BranchTargetOffset!.Value != 0)
+                        Assert.NotEqual(-1, patchedScript.IndexOfInstructionAtOffset((int)insn.BranchTargetOffset.Value));
+                }
+
+                var doors = patchedScript.GetDoors();
+                Assert.Equal(1, doors.Count(d => d.Opcode == EventScriptOpcode.door_camera));
+                var rewired = doors.Where(d => d.Target == new EventScriptDoorTarget(5, 0)).ToArray();
+                Assert.Equal(2, rewired.Length);
+                foreach (var d in rewired)
+                {
+                    Assert.Equal(EventScriptOpcode.door, d.Opcode);
+                    Assert.Null(d.CameraCut);
+                    Assert.Equal((ushort)88, d.DoorModelId);
+                    Assert.Equal((ushort)0, d.DoorDirection);
+                }
+            }
+        }
+
+        private static ArcFile RoundTripArcThroughDisk(ArcFile arc, string label)
+        {
+            var tempPath = Path.Combine(Path.GetTempPath(), $"{label}-{Guid.NewGuid():N}.arc");
+            try
+            {
+                File.WriteAllBytes(tempPath, arc.Data.ToArray());
+                return new ArcFile(tempPath);
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+        }
+
+        private static void AssertOtherArcEntriesUnchanged(ArcFile originalArc, ArcFile patchedArc, string replacedEntryPath, uint replacedTypeHash)
+        {
+            Assert.Equal(originalArc.Count, patchedArc.Count);
+            var replacedIndex = originalArc.IndexOf(replacedEntryPath, replacedTypeHash);
+            Assert.NotEqual(-1, replacedIndex);
+
+            for (var i = 0; i < originalArc.Count; i++)
+            {
+                Assert.Equal(originalArc[i].FullPath, patchedArc[i].FullPath);
+                Assert.Equal(originalArc[i].TypeHash, patchedArc[i].TypeHash);
+                if (i != replacedIndex)
+                    Assert.True(originalArc.GetCompressedData(i).Span.SequenceEqual(patchedArc.GetCompressedData(i).Span));
+            }
+        }
+
+        private static int[] DiffOffsets(ReadOnlySpan<byte> before, ReadOnlySpan<byte> after)
+        {
+            Assert.Equal(before.Length, after.Length);
+            var changed = new List<int>();
+            for (var i = 0; i < before.Length; i++)
+            {
+                if (before[i] != after[i])
+                    changed.Add(i);
+            }
+            return changed.ToArray();
+        }
     }
 }
