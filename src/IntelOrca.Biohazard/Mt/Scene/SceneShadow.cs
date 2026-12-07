@@ -37,10 +37,10 @@ namespace IntelOrca.Biohazard.Mt.Scene
 
             return new SceneShadow(
                 index,
-                obj.GetProperty("at").GetVector3(),
-                obj.GetProperty("rot").GetVector3(),
-                obj.GetProperty("length").GetSingle(),
-                obj.GetProperty("zoom").GetSingle());
+                SceneFile.GetScalar(obj, "at", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "rot", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "length", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "zoom", XfsPropertyType.F32).GetSingle());
         }
 
         public override string ToString() => $"Shadow {Index}: at=({At.X:0.#}, {At.Y:0.#}, {At.Z:0.#}), length={Length:0.##}, zoom={Zoom:0.###}";

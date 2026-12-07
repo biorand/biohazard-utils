@@ -189,6 +189,7 @@ namespace IntelOrca.Biohazard.Mt.Xfs
 
         public int[] GetInt32Array()
         {
+            EnsureRawArraySize(4);
             var result = new int[Count];
             for (var i = 0; i < result.Length; i++)
                 result[i] = GetInt32(i);
@@ -197,10 +198,21 @@ namespace IntelOrca.Biohazard.Mt.Xfs
 
         public ushort[] GetUInt16Array()
         {
+            EnsureRawArraySize(2);
             var result = new ushort[Count];
             for (var i = 0; i < result.Length; i++)
                 result[i] = GetUInt16(i);
             return result;
+        }
+
+        private void EnsureRawArraySize(int requiredBytes)
+        {
+            if (Definition.IsObject || Type == XfsPropertyType.String || Type == XfsPropertyType.Custom)
+                throw new InvalidDataException($"Property '{Name}' ({Type}) does not store fixed-size raw elements.");
+            if (Definition.ElementSize < requiredBytes)
+                throw new InvalidDataException($"Property '{Name}' element size ({Definition.ElementSize} bytes) is smaller than required ({requiredBytes} bytes).");
+            if ((long)Count * Definition.ElementSize > RawData.Length)
+                throw new InvalidDataException($"Property '{Name}' array payload ({Count} x {Definition.ElementSize} bytes) exceeds raw payload length ({RawData.Length} bytes).");
         }
 
         private static unsafe float ReadSingle(ReadOnlySpan<byte> span)

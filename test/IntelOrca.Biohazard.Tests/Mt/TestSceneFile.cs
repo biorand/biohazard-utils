@@ -322,10 +322,11 @@ namespace IntelOrca.Biohazard.Tests.Mt
             EndObject(bw, pos);
         }
 
-        [Fact]
-        public void Read_Synthetic_FullScene()
+        private static byte[] CreateValidFullScene(Action<ClassSpec[]> mutateClasses = null, Action<byte[]> mutateBytes = null)
         {
             var classes = CreateSceneClasses();
+            mutateClasses?.Invoke(classes);
+
             ushort nextId = 0;
             var data = BuildXfs(classes, bw =>
             {
@@ -434,6 +435,15 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 EndObject(bw, root);
             }, objectCount: nextId);
 
+            mutateBytes?.Invoke(data);
+            return data;
+        }
+
+        [Fact]
+        public void Read_Synthetic_FullScene()
+        {
+            var data = CreateValidFullScene();
+
             var scene = new SceneFile(data);
             Assert.Equal(2, scene.Quality);
             Assert.Equal(new Vector3(2690.0f, 0.0f, 0.0f), scene.Translation);
@@ -527,57 +537,244 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 });
             Assert.Throws<InvalidDataException>(() => new SceneFile(wrongRoot));
 
-            // Null element inside mEntry
-            var classes = new[]
+            // Full 15-property root with null element or wrong element class hash inside mEntry
+            var classes = CreateSceneClasses();
+            byte[] BuildWithEntry(Action<BinaryWriter> writeEntryBody)
             {
-                new ClassSpec(
-                    SceneFile.RootTypeHash,
-                    new[]
-                    {
-                        new PropSpec("mCameraList", XfsPropertyType.Class, 4),
-                        new PropSpec("mEntry", XfsPropertyType.Class, 4),
-                    }),
-                new ClassSpec(
-                    SceneFile.MtArrayTypeHash,
-                    new[]
-                    {
-                        new PropSpec("mAutoDelete", XfsPropertyType.Bool, 1),
-                        new PropSpec("mpArray", XfsPropertyType.ClassRef, 4),
-                    }),
-                new ClassSpec(SceneFile.PassPointTypeHash, new[] { new PropSpec("point", XfsPropertyType.Float3, 12) }),
-            };
+                ushort nextId = 0;
+                return BuildXfs(classes, bw =>
+                {
+                    var root = BeginObject(bw, 0, nextId++);
+                    bw.Write(1); bw.Write(2); // mQuality
+                    WriteVec3(bw, Vector3.Zero); // mTrans
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mCameraList
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mShadowList
+                    bw.Write(1); writeEntryBody(bw); // mEntry
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mEnemyPassPoint
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mSubPassPoint
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mNeckPoint
+                    bw.Write(1); bw.Write(0); // mSeGroup
+                    bw.Write(1);
+                    var seTable = BeginObject(bw, 7, nextId++);
+                    bw.Write(0);
+                    EndObject(bw, seTable);
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mSceneAnimSeq
+                    bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { }); // mUpcutCameraList
+                    bw.Write(1); bw.Write(0); // mSceneChorus
+                    bw.Write(1); bw.Write(-1); // mOtherArea
+                    bw.Write(1); bw.Write(-1); // mEventAnim
+                    EndObject(bw, root);
+                });
+            }
 
-            var nullEntry = BuildXfs(classes, bw =>
+            var nullEntry = BuildWithEntry(bw =>
             {
-                var root = BeginObject(bw, 0, 0);
-                bw.Write(1);
-                WriteMtArray(bw, 1, 1, 0, _ => { });
-                bw.Write(1);
-                var arr = BeginObject(bw, 1, 2);
+                var arr = BeginObject(bw, 1, 90);
                 bw.Write(1); bw.Write((byte)1);
                 bw.Write(1);
-                bw.Write((ushort)0); bw.Write((ushort)0); // null element
+                bw.Write((ushort)0); bw.Write((ushort)0);
                 EndObject(bw, arr);
-                EndObject(bw, root);
             });
             Assert.Throws<InvalidDataException>(() => new SceneFile(nullEntry));
 
-            // Wrong element class hash inside mEntry
-            var wrongElement = BuildXfs(classes, bw =>
+            var wrongElement = BuildWithEntry(bw =>
             {
-                var root = BeginObject(bw, 0, 0);
-                bw.Write(1);
-                WriteMtArray(bw, 1, 1, 0, _ => { });
-                bw.Write(1);
-                WriteMtArray(bw, 1, 2, 1, _ =>
+                WriteMtArray(bw, 1, 90, 1, _ =>
                 {
-                    var el = BeginObject(bw, 2, 3);
+                    var el = BeginObject(bw, 5, 91);
                     WriteVec3(bw, Vector3.Zero);
                     EndObject(bw, el);
                 });
-                EndObject(bw, root);
             });
             Assert.Throws<InvalidDataException>(() => new SceneFile(wrongElement));
+        }
+
+        [Fact]
+        public void Read_MissingRequiredRootProperty_ThrowsInvalidData()
+        {
+            var classes = CreateSceneClasses();
+            var rootProps = new List<PropSpec>(classes[0].Properties);
+            rootProps.RemoveAt(rootProps.Count - 1); // drop mEventAnim
+            classes[0] = new ClassSpec(SceneFile.RootTypeHash, rootProps);
+
+            ushort nextId = 0;
+            var missingEventAnim = BuildXfs(classes, bw =>
+            {
+                var root = BeginObject(bw, 0, nextId++);
+                bw.Write(1); bw.Write(2); // mQuality
+                WriteVec3(bw, Vector3.Zero); // mTrans
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1);
+                var seTable = BeginObject(bw, 7, nextId++);
+                bw.Write(0);
+                EndObject(bw, seTable);
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1); bw.Write(-1);
+                EndObject(bw, root);
+            });
+            Assert.Throws<InvalidDataException>(() => new SceneFile(missingEventAnim));
+        }
+
+        [Fact]
+        public void Read_MalformedScalarCountsAndTypes_ThrowsInvalidData()
+        {
+            // 1. Scalar count == 0 on mQuality
+            var classes = CreateSceneClasses();
+            var zeroQuality = BuildXfs(classes, bw =>
+            {
+                ushort nextId = 0;
+                var root = BeginObject(bw, 0, nextId++);
+                bw.Write(0); // mQuality count = 0
+                WriteVec3(bw, Vector3.Zero);
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1);
+                var seTable = BeginObject(bw, 7, nextId++);
+                bw.Write(0);
+                EndObject(bw, seTable);
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1); bw.Write(-1);
+                bw.Write(1); bw.Write(-1);
+                EndObject(bw, root);
+            });
+            Assert.Throws<InvalidDataException>(() => new SceneFile(zeroQuality));
+
+            // 2. Scalar count == 0 on SceneCameraXml.sceneAnim[0].lno
+            var zeroCamProp = BuildXfs(classes, bw =>
+            {
+                ushort nextId = 0;
+                var root = BeginObject(bw, 0, nextId++);
+                bw.Write(1); bw.Write(2);
+                WriteVec3(bw, Vector3.Zero);
+                bw.Write(1);
+                WriteMtArray(bw, 1, nextId++, 1, _ =>
+                {
+                    var pos = BeginObject(bw, 2, nextId++);
+                    WriteVec3(bw, Vector3.Zero);
+                    WriteVec3(bw, Vector3.Zero);
+                    bw.Write(1); bw.Write((byte)0);
+                    bw.Write(1); bw.Write(2.0f);
+                    bw.Write(1); bw.Write(0.01f);
+                    bw.Write(1); bw.Write(500.0f);
+                    bw.Write(1); bw.Write(0.0f);
+                    bw.Write(1); bw.Write(0.0f);
+                    bw.Write(1); bw.Write(0u);
+                    bw.Write(1); bw.Write(0);
+                    bw.Write(1); bw.Write(0);
+                    bw.Write(1); bw.Write(0u);
+                    WriteVec3(bw, Vector3.Zero);
+                    bw.Write(1); bw.Write(0.0f);
+                    bw.Write(1); bw.Write(0.0f);
+                    bw.Write(1); bw.Write(0);
+                    WriteVec3(bw, Vector3.Zero);
+                    bw.Write(1); bw.Write(0); bw.Write(0);
+                    bw.Write(1); bw.Write(0); bw.Write(0);
+                    bw.Write(0); // sceneAnim[0].lno count = 0
+                    bw.Write(1); bw.Write((ushort)0);
+                    for (var i = 1; i < 8; i++)
+                    {
+                        bw.Write(1); bw.Write((ushort)0);
+                        bw.Write(1); bw.Write((ushort)0);
+                    }
+                    WriteVec3(bw, Vector3.Zero);
+                    WriteVec3(bw, Vector3.Zero);
+                    bw.Write(1); bw.Write(0u);
+                    bw.Write(1); bw.Write(0.0f);
+                    bw.Write(1); bw.Write(0.0f);
+                    bw.Write(1); bw.Write(0);
+                    bw.Write(1); bw.Write(0.0f);
+                    EndObject(bw, pos);
+                });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1);
+                var seTable = BeginObject(bw, 7, nextId++);
+                bw.Write(0);
+                EndObject(bw, seTable);
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1); bw.Write(-1);
+                bw.Write(1); bw.Write(-1);
+                EndObject(bw, root);
+            });
+            Assert.Throws<InvalidDataException>(() => new SceneFile(zeroCamProp));
+
+            // 3. Scalar count > 1 on EntryPointXml.trans0
+            var extraTrans0 = BuildXfs(classes, bw =>
+            {
+                ushort nextId = 0;
+                var root = BeginObject(bw, 0, nextId++);
+                bw.Write(1); bw.Write(2);
+                WriteVec3(bw, Vector3.Zero);
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1);
+                WriteMtArray(bw, 1, nextId++, 1, _ =>
+                {
+                    var ep = BeginObject(bw, 4, nextId++);
+                    bw.Write(2); // trans0 count = 2
+                    bw.Write(0f); bw.Write(0f); bw.Write(0f);
+                    bw.Write(1f); bw.Write(1f); bw.Write(1f);
+                    WriteVec3(bw, Vector3.Zero);
+                    WriteVec3(bw, Vector3.Zero);
+                    WriteVec3(bw, Vector3.Zero);
+                    WriteVec3(bw, Vector3.Zero);
+                    WriteVec3(bw, Vector3.Zero);
+                    EndObject(bw, ep);
+                });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1);
+                var seTable = BeginObject(bw, 7, nextId++);
+                bw.Write(0);
+                EndObject(bw, seTable);
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); WriteMtArray(bw, 1, nextId++, 0, _ => { });
+                bw.Write(1); bw.Write(0);
+                bw.Write(1); bw.Write(-1);
+                bw.Write(1); bw.Write(-1);
+                EndObject(bw, root);
+            });
+            Assert.Throws<InvalidDataException>(() => new SceneFile(extraTrans0));
+
+            // 4. Wrong XfsPropertyType: mapNo declared F32 instead of S32
+            var wrongMapNoType = CreateValidFullScene(mutateClasses: spec =>
+            {
+                var camProps = new List<PropSpec>(spec[2].Properties);
+                var mapNoIndex = camProps.FindIndex(p => p.Name == "mapNo");
+                camProps[mapNoIndex] = new PropSpec("mapNo", XfsPropertyType.F32, 4);
+                spec[2] = new ClassSpec(SceneCamera.TypeHash, camProps);
+            });
+            Assert.Throws<InvalidDataException>(() => new SceneFile(wrongMapNoType));
+
+            // 5. Wrong XfsPropertyType: se_table declared F32 instead of S32
+            var wrongSeTableType = CreateValidFullScene(mutateClasses: spec =>
+            {
+                spec[7] = new ClassSpec(SceneFile.SeTableTypeHash, new[] { new PropSpec("se_table", XfsPropertyType.F32, 4, 0x20) });
+            });
+            Assert.Throws<InvalidDataException>(() => new SceneFile(wrongSeTableType));
         }
     }
 }

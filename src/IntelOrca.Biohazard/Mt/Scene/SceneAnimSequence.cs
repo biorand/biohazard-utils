@@ -30,8 +30,8 @@ namespace IntelOrca.Biohazard.Mt.Scene
                 throw new InvalidDataException($"Expected SceneAnimSeqXml (0x{TypeHash:X8}), got 0x{obj.TypeHash:X8}.");
 
             return new SceneAnimSequence(
-                obj.GetProperty("seq_no").GetUInt32(),
-                obj.GetProperty("data").GetUInt16Array());
+                SceneFile.GetScalar(obj, "seq_no", XfsPropertyType.U32).GetUInt32(),
+                SceneFile.GetArray(obj, "data", XfsPropertyType.U16).GetUInt16Array());
         }
 
         public override string ToString() => $"SceneAnimSeq {SequenceNo} ({Data.Count} entries)";

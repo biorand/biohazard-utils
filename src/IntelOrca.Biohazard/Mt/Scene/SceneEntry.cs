@@ -66,12 +66,12 @@ namespace IntelOrca.Biohazard.Mt.Scene
 
             return new SceneEntry(
                 index,
-                obj.GetProperty("trans0").GetVector3(),
-                obj.GetProperty("rot0").GetVector3(),
-                obj.GetProperty("trans1").GetVector3(),
-                obj.GetProperty("rot1").GetVector3(),
-                obj.GetProperty("trans2").GetVector3(),
-                obj.GetProperty("rot2").GetVector3());
+                SceneFile.GetScalar(obj, "trans0", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "rot0", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "trans1", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "rot1", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "trans2", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "rot2", XfsPropertyType.Float3).GetVector3());
         }
 
         /// <summary>

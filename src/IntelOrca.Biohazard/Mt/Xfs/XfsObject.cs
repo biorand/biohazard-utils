@@ -50,7 +50,13 @@ namespace IntelOrca.Biohazard.Mt.Xfs
         /// <summary>
         /// Gets the child object array from an <c>MtArray</c> (<c>0x71134D41</c>) container via its <c>mpArray</c> property.
         /// </summary>
-        public IReadOnlyList<XfsObject?> GetArrayElements() => GetProperty("mpArray").Objects;
+        public IReadOnlyList<XfsObject?> GetArrayElements()
+        {
+            var prop = GetProperty("mpArray");
+            if (!prop.Definition.IsObject)
+                throw new InvalidDataException($"XFS object 0x{TypeHash:X8} property 'mpArray' is {prop.Type}, expected an object array.");
+            return prop.Objects;
+        }
 
         public override string ToString() => $"0x{TypeHash:X8} (id={Id}, {Properties.Count} properties)";
     }

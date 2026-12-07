@@ -479,5 +479,70 @@ namespace IntelOrca.Biohazard.Tests.Mt
             });
             Assert.Throws<InvalidDataException>(() => new XfsFile(deep));
         }
+
+        [Fact]
+        public void Read_ZeroElementSizeAndMismatchedWireSize_ThrowsInvalidData()
+        {
+            // IntelOrca repro: 74-byte XFS with one class, one U16 property, elementSize = 0, count = 0x7FFFFFFF
+            var u16Zero = BuildXfs(
+                new[] { new ClassSpec(0x11111111, new[] { new PropSpec("x", XfsPropertyType.U16, 0) }) },
+                bw =>
+                {
+                    var root = BeginObject(bw, 0, 0);
+                    bw.Write(0x7FFFFFFFu);
+                    EndObject(bw, root);
+                });
+            Assert.Equal(74, u16Zero.Length);
+            Assert.Throws<InvalidDataException>(() => new XfsFile(u16Zero));
+
+            // Unknown property type with elementSize = 0 and non-zero count is also rejected in ReadObject
+            var unknownZero = BuildXfs(
+                new[] { new ClassSpec(0x11111111, new[] { new PropSpec("x", (XfsPropertyType)0x7F, 0) }) },
+                bw =>
+                {
+                    var root = BeginObject(bw, 0, 0);
+                    bw.Write(0x7FFFFFFFu);
+                    EndObject(bw, root);
+                });
+            Assert.Throws<InvalidDataException>(() => new XfsFile(unknownZero));
+
+            // Known fixed-size types with mismatched non-zero elementSize fail schema validation
+            var mismatchedCases = new[]
+            {
+                new PropSpec("i32", XfsPropertyType.S32, 2),
+                new PropSpec("f3", XfsPropertyType.Float3, 8),
+                new PropSpec("b", XfsPropertyType.Bool, 4),
+                new PropSpec("pt", XfsPropertyType.Point, 4),
+            };
+            foreach (var prop in mismatchedCases)
+            {
+                var bad = BuildXfs(
+                    new[] { new ClassSpec(0x11111111, new[] { prop }) },
+                    bw =>
+                    {
+                        var root = BeginObject(bw, 0, 0);
+                        bw.Write(0u);
+                        EndObject(bw, root);
+                    });
+                Assert.Throws<InvalidDataException>(() => new XfsFile(bad));
+            }
+
+            // GetArrayElements / GetInt32Array / GetUInt16Array reject non-matching property kinds
+            var xfs = new XfsFile(CreateAllTypesFixture());
+            Assert.Throws<InvalidDataException>(() => xfs.Root.GetProperty("str").GetInt32Array());
+            Assert.Throws<InvalidDataException>(() => xfs.Root.GetProperty("child").GetUInt16Array());
+            Assert.Throws<InvalidDataException>(() => xfs.Root.GetProperty("b").GetUInt16Array());
+
+            var badContainer = BuildXfs(
+                new[] { new ClassSpec(0x71134D41, new[] { new PropSpec("mpArray", XfsPropertyType.S32, 4) }) },
+                bw =>
+                {
+                    var root = BeginObject(bw, 0, 0);
+                    bw.Write(1);
+                    bw.Write(42);
+                    EndObject(bw, root);
+                });
+            Assert.Throws<InvalidDataException>(() => new XfsFile(badContainer).Root.GetArrayElements());
+        }
     }
 }

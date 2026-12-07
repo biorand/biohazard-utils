@@ -31,9 +31,9 @@ namespace IntelOrca.Biohazard.Mt.Scene
                 throw new InvalidDataException($"Expected NeckPointXml (0x{TypeHash:X8}), got 0x{obj.TypeHash:X8}.");
 
             return new SceneNeckPoint(
-                obj.GetProperty("trans").GetVector3(),
-                obj.GetProperty("no").GetUInt32(),
-                obj.GetProperty("flag").GetInt32());
+                SceneFile.GetScalar(obj, "trans", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "no", XfsPropertyType.U32).GetUInt32(),
+                SceneFile.GetScalar(obj, "flag", XfsPropertyType.S32).GetInt32());
         }
 
         public override string ToString() => $"NeckPoint: pos=({Position.X:0.#}, {Position.Y:0.#}, {Position.Z:0.#}), no={No}, flag={Flag}";

@@ -115,6 +115,9 @@ namespace IntelOrca.Biohazard.Mt.Xfs
                         throw new InvalidDataException($"XFS class {ci} property {pi} name offset 0x{nameOffset:X} lies outside the schema.");
 
                     var name = ReadAsciiStringZ(span, HeaderSize + (int)nameOffset, schemaEnd, out _);
+                    if (TryGetExpectedWireSize(propType, out var expectedSize) && elementSize != expectedSize)
+                        throw new InvalidDataException($"XFS class {ci} property '{name}' ({propType}) has element size {elementSize}, expected {expectedSize}.");
+
                     props[pi] = new XfsPropertyDefinition(name, propType, attributes, elementSize);
                 }
 
@@ -217,6 +220,8 @@ namespace IntelOrca.Biohazard.Mt.Xfs
                     }
                     default:
                     {
+                        if (rawCount > 0 && prop.ElementSize == 0)
+                            throw new InvalidDataException($"XFS property '{prop.Name}' has count {rawCount} with zero element size.");
                         var byteLength = (ulong)rawCount * prop.ElementSize;
                         if (byteLength > (ulong)(end - p))
                             throw new InvalidDataException($"XFS property '{prop.Name}' payload ({byteLength} bytes) exceeds remaining object bytes.");
@@ -233,6 +238,55 @@ namespace IntelOrca.Biohazard.Mt.Xfs
 
             nextPos = end;
             return new XfsObject(classIndex, cls, objectId, values);
+        }
+
+        private static bool TryGetExpectedWireSize(XfsPropertyType type, out ushort size)
+        {
+            switch (type)
+            {
+                case XfsPropertyType.Bool:
+                case XfsPropertyType.S8:
+                case XfsPropertyType.U8:
+                    size = 1;
+                    return true;
+                case XfsPropertyType.S16:
+                case XfsPropertyType.U16:
+                    size = 2;
+                    return true;
+                case XfsPropertyType.S32:
+                case XfsPropertyType.U32:
+                case XfsPropertyType.F32:
+                case XfsPropertyType.Color:
+                    size = 4;
+                    return true;
+                case XfsPropertyType.S64:
+                case XfsPropertyType.U64:
+                case XfsPropertyType.F64:
+                case XfsPropertyType.Point:
+                case XfsPropertyType.Size:
+                case XfsPropertyType.Float2:
+                    size = 8;
+                    return true;
+                case XfsPropertyType.Float3:
+                    size = 12;
+                    return true;
+                case XfsPropertyType.Rect:
+                case XfsPropertyType.Vector3Padded:
+                case XfsPropertyType.Vector4:
+                case XfsPropertyType.Quaternion:
+                case XfsPropertyType.Float4:
+                    size = 16;
+                    return true;
+                case XfsPropertyType.EventCollisionTriangle:
+                    size = 48;
+                    return true;
+                case XfsPropertyType.Matrix44:
+                    size = 64;
+                    return true;
+                default:
+                    size = 0;
+                    return false;
+            }
         }
 
         private static string ReadAsciiStringZ(ReadOnlySpan<byte> span, int pos, int limit, out int nextPos)

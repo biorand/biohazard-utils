@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using IntelOrca.Biohazard.Mt.Arc;
 using IntelOrca.Biohazard.Mt.Scene;
 using IntelOrca.Biohazard.Mt.Xfs;
@@ -155,6 +156,16 @@ namespace IntelOrca.Biohazard.Tests.Mt
             Assert.False(tr07.Entries[2].HasPrimaryPosition);
             Assert.True(tr07.Entries[2].IsDemoOnly);
 
+            var tr1f = new SceneFile(ScenePath("tr1f"));
+            Assert.Equal(5, tr1f.Entries.Count);
+            Assert.Equal(new Vector3(4690.0f, 0.0f, 0.0f), tr1f.Translation);
+            Assert.Equal(4744.0f, (tr1f.Entries[0].Position + tr1f.Translation).X, 3);
+            Assert.Equal(0.0f, (tr1f.Entries[0].Position + tr1f.Translation).Y, 3);
+            Assert.Equal(189.0f, (tr1f.Entries[0].Position + tr1f.Translation).Z, 3);
+            Assert.Equal(4744.0f, (tr1f.Entries[4].Position + tr1f.Translation).X, 3);
+            Assert.Equal(0.0f, (tr1f.Entries[4].Position + tr1f.Translation).Y, 3);
+            Assert.Equal(189.0f, (tr1f.Entries[4].Position + tr1f.Translation).Z, 3);
+
             var tr0f = new SceneFile(ScenePath("tr0f"));
             Assert.Equal(5, tr0f.Entries.Count);
             Assert.False(tr0f.Entries[3].HasPrimaryPosition);
@@ -178,6 +189,17 @@ namespace IntelOrca.Biohazard.Tests.Mt
             Assert.Equal(2, new SceneFile(ScenePath("bt06")).Entries.Count);
             Assert.Equal(3, new SceneFile(ScenePath("bt07")).Entries.Count);
             Assert.Equal(4, new SceneFile(ScenePath("bt08")).Entries.Count);
+
+            var sh07 = new SceneFile(ScenePath("sh07"));
+            Assert.Equal(4, sh07.Entries.Count);
+
+            var sh20 = new SceneFile(ScenePath("sh20"));
+            Assert.Equal(6, sh20.Entries.Count);
+            Assert.Equal(new Vector3(2450.0f, 600.0f, 0.0f), sh20.Translation);
+            Assert.Equal(new Vector3(600.0f, 200.0f, 1136.0f), sh20.Entries[0].Position);
+            Assert.Equal(new Vector3(3050.0f, 800.0f, 1136.0f), sh20.Entries[0].Position + sh20.Translation);
+            Assert.Equal(new Vector3(706.0f, 0.0f, 616.0f), sh20.Entries[5].Position);
+            Assert.Equal(new Vector3(3156.0f, 600.0f, 616.0f), sh20.Entries[5].Position + sh20.Translation);
 
             var ch05 = new SceneFile(ScenePath("ch05"));
             Assert.Equal(4, ch05.Entries.Count);
@@ -257,6 +279,22 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 }
             }
             Assert.Equal(179, bds2Count);
+        }
+
+        [Re0Fact]
+        public void Read_Bt02_MalformedScalarCountRepro_ThrowsInvalidData()
+        {
+            var data = File.ReadAllBytes(ScenePath("bt02"));
+            Assert.Equal(0x01, data[0x20EF]);
+            Assert.Equal(0x06, data[0x284D]);
+
+            data[0x20EF] = 0x09;
+            data[0x284D] = 0xFF;
+
+            // XfsFile parses the structurally valid bytes, while SceneFile must reject with InvalidDataException
+            var xfs = new XfsFile(data);
+            Assert.Throws<InvalidDataException>(() => new SceneFile(xfs));
+            Assert.Throws<InvalidDataException>(() => new SceneFile(data));
         }
     }
 }

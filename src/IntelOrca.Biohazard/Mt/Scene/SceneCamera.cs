@@ -148,46 +148,46 @@ namespace IntelOrca.Biohazard.Mt.Scene
             for (var i = 0; i < SceneAnimSlotCount; i++)
             {
                 sceneAnims[i] = new SceneCameraAnimRef(
-                    obj.GetProperty($"sceneAnim[{i}].lno").GetUInt16(),
-                    obj.GetProperty($"sceneAnim[{i}].no").GetUInt16());
+                    SceneFile.GetScalar(obj, $"sceneAnim[{i}].lno", XfsPropertyType.U16).GetUInt16(),
+                    SceneFile.GetScalar(obj, $"sceneAnim[{i}].no", XfsPropertyType.U16).GetUInt16());
             }
 
             var fog = new SceneCameraFog(
-                obj.GetProperty("fog.type").GetUInt32(),
-                obj.GetProperty("fog.color").GetVector3(),
-                obj.GetProperty("fog.near").GetSingle(),
-                obj.GetProperty("fog.far").GetSingle(),
-                obj.GetProperty("fog.range").GetInt32());
+                SceneFile.GetScalar(obj, "fog.type", XfsPropertyType.U32).GetUInt32(),
+                SceneFile.GetScalar(obj, "fog.color", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "fog.near", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "fog.far", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "fog.range", XfsPropertyType.S32).GetInt32());
 
             var scroll = new SceneCameraScroll(
-                obj.GetProperty("scroll.flag").GetUInt32(),
-                obj.GetProperty("scroll.speed").GetSingle(),
-                obj.GetProperty("scroll.max_speed").GetSingle());
+                SceneFile.GetScalar(obj, "scroll.flag", XfsPropertyType.U32).GetUInt32(),
+                SceneFile.GetScalar(obj, "scroll.speed", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "scroll.max_speed", XfsPropertyType.F32).GetSingle());
 
             return new SceneCamera(
                 index,
                 isUpcut,
-                obj.GetProperty("trans").GetVector3(),
-                obj.GetProperty("rot").GetVector3(),
-                obj.GetProperty("fov_flag").GetBool(),
-                obj.GetProperty("dist").GetSingle(),
-                obj.GetProperty("near").GetSingle(),
-                obj.GetProperty("far").GetSingle(),
-                obj.GetProperty("dnear").GetSingle(),
-                obj.GetProperty("dfar").GetSingle(),
-                obj.GetProperty("dsize").GetUInt32(),
-                obj.GetProperty("mapNo").GetInt32(),
-                obj.GetProperty("roomNo").GetInt32(),
+                SceneFile.GetScalar(obj, "trans", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "rot", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "fov_flag", XfsPropertyType.Bool).GetBool(),
+                SceneFile.GetScalar(obj, "dist", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "near", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "far", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "dnear", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "dfar", XfsPropertyType.F32).GetSingle(),
+                SceneFile.GetScalar(obj, "dsize", XfsPropertyType.U32).GetUInt32(),
+                SceneFile.GetScalar(obj, "mapNo", XfsPropertyType.S32).GetInt32(),
+                SceneFile.GetScalar(obj, "roomNo", XfsPropertyType.S32).GetInt32(),
                 fog,
-                obj.GetProperty("bg.color").GetVector3(),
-                obj.GetProperty("bg[0].offset").GetPoint(),
-                obj.GetProperty("bg[1].offset").GetPoint(),
+                SceneFile.GetScalar(obj, "bg.color", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "bg[0].offset", XfsPropertyType.Point).GetPoint(),
+                SceneFile.GetScalar(obj, "bg[1].offset", XfsPropertyType.Point).GetPoint(),
                 sceneAnims,
-                obj.GetProperty("mirror.pos").GetVector3(),
-                obj.GetProperty("mirror.dir").GetVector3(),
+                SceneFile.GetScalar(obj, "mirror.pos", XfsPropertyType.Float3).GetVector3(),
+                SceneFile.GetScalar(obj, "mirror.dir", XfsPropertyType.Float3).GetVector3(),
                 scroll,
-                obj.GetProperty("se").GetInt32(),
-                obj.GetProperty("ObjectNear").GetSingle());
+                SceneFile.GetScalar(obj, "se", XfsPropertyType.S32).GetInt32(),
+                SceneFile.GetScalar(obj, "ObjectNear", XfsPropertyType.F32).GetSingle());
         }
 
         public override string ToString()
