@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using IntelOrca.Biohazard.Mt.Arc;
 
 namespace IntelOrca.Biohazard.Mt.EventScript
@@ -63,12 +64,20 @@ namespace IntelOrca.Biohazard.Mt.EventScript
         public ushort? CameraCut { get; }
         public bool ClearCameraCut { get; }
 
+        /// <summary>
+        /// Optional expected current <see cref="EventScriptDoorTarget"/> of the door instruction being patched.
+        /// When set, patching fails with <see cref="InvalidOperationException"/> before mutating any instruction
+        /// if the target at the resolved door does not match.
+        /// </summary>
+        public EventScriptDoorTarget? ExpectedTarget { get; }
+
         public EventScriptDoorPatch(
             EventScriptDoorTarget target,
             ushort? doorModelId = null,
             ushort? doorDirection = null,
             ushort? cameraCut = null,
-            bool clearCameraCut = false)
+            bool clearCameraCut = false,
+            EventScriptDoorTarget? expectedTarget = null)
         {
             if (cameraCut.HasValue && clearCameraCut)
                 throw new ArgumentException("Cannot specify both cameraCut and clearCameraCut.", nameof(clearCameraCut));
@@ -78,6 +87,7 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             DoorDirection = doorDirection;
             CameraCut = cameraCut;
             ClearCameraCut = clearCameraCut;
+            ExpectedTarget = expectedTarget;
         }
 
         public EventScriptDoorPatch(
@@ -86,8 +96,9 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             ushort? doorModelId = null,
             ushort? doorDirection = null,
             ushort? cameraCut = null,
-            bool clearCameraCut = false)
-            : this(new EventScriptDoorTarget(targetRoomId, targetEntry), doorModelId, doorDirection, cameraCut, clearCameraCut)
+            bool clearCameraCut = false,
+            EventScriptDoorTarget? expectedTarget = null)
+            : this(new EventScriptDoorTarget(targetRoomId, targetEntry), doorModelId, doorDirection, cameraCut, clearCameraCut, expectedTarget)
         {
         }
 
@@ -97,7 +108,8 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                    DoorModelId == other.DoorModelId &&
                    DoorDirection == other.DoorDirection &&
                    CameraCut == other.CameraCut &&
-                   ClearCameraCut == other.ClearCameraCut;
+                   ClearCameraCut == other.ClearCameraCut &&
+                   Nullable.Equals(ExpectedTarget, other.ExpectedTarget);
         }
 
         public override bool Equals(object? obj)
@@ -114,6 +126,7 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 hash = (hash * 397) ^ DoorDirection.GetHashCode();
                 hash = (hash * 397) ^ CameraCut.GetHashCode();
                 hash = (hash * 397) ^ ClearCameraCut.GetHashCode();
+                hash = (hash * 397) ^ ExpectedTarget.GetHashCode();
                 return hash;
             }
         }
@@ -139,6 +152,8 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 text += ", clearCameraCut=true";
             else if (CameraCut.HasValue)
                 text += string.Format(CultureInfo.InvariantCulture, ", cut={0}", CameraCut.Value);
+            if (ExpectedTarget.HasValue)
+                text += string.Format(CultureInfo.InvariantCulture, ", expected=({0})", ExpectedTarget.Value);
             return text;
         }
     }
@@ -385,28 +400,104 @@ namespace IntelOrca.Biohazard.Mt.EventScript
         /// <paramref name="patchAction"/> once, and writes every rebuilt archive into
         /// <paramref name="outputDirectory"/>.
         /// </summary>
+        /// <remarks>
+        /// <paramref name="outputDirectory"/> must refer to a different directory from
+        /// <paramref name="sceneArcDirectory"/> so vanilla archives are never overwritten in place.
+        /// Each archive is written to a temporary file inside <paramref name="outputDirectory"/>
+        /// and moved into place after all archives have been written.
+        /// </remarks>
         public static IReadOnlyList<string> PatchScriptInAllSceneArcs(
             string sceneArcDirectory,
             string scriptStem,
             string outputDirectory,
             Action<EventScriptFile.Builder> patchAction)
         {
+            if (sceneArcDirectory == null)
+                throw new ArgumentNullException(nameof(sceneArcDirectory));
             if (outputDirectory == null)
                 throw new ArgumentNullException(nameof(outputDirectory));
             if (string.IsNullOrWhiteSpace(outputDirectory))
                 throw new ArgumentException("Output directory cannot be whitespace.", nameof(outputDirectory));
+            if (!string.IsNullOrWhiteSpace(sceneArcDirectory) && AreSameDirectory(sceneArcDirectory, outputDirectory))
+                throw new ArgumentException("Output directory cannot be the same as the scene archive directory.", nameof(outputDirectory));
 
             var patchedArcs = PatchScriptInAllSceneArcs(sceneArcDirectory, scriptStem, patchAction);
             Directory.CreateDirectory(outputDirectory);
 
-            var writtenPaths = new List<string>(patchedArcs.Count);
-            foreach (var patched in patchedArcs)
+            var staged = new List<StagedArchiveWrite>(patchedArcs.Count);
+            try
             {
-                var outPath = Path.Combine(outputDirectory, patched.FileName);
-                File.WriteAllBytes(outPath, patched.Archive.Data.ToArray());
-                writtenPaths.Add(outPath);
+                foreach (var patched in patchedArcs)
+                {
+                    var finalPath = Path.Combine(outputDirectory, patched.FileName);
+                    var tempPath = Path.Combine(outputDirectory, $".{patched.FileName}.{Guid.NewGuid():N}.tmp");
+                    staged.Add(new StagedArchiveWrite(tempPath, finalPath));
+                    File.WriteAllBytes(tempPath, patched.Archive.Data.ToArray());
+                }
+
+                var writtenPaths = new List<string>(staged.Count);
+                for (var i = 0; i < staged.Count; i++)
+                {
+                    var item = staged[i];
+                    if (File.Exists(item.FinalPath))
+                        File.Replace(item.TempPath, item.FinalPath, null);
+                    else
+                        File.Move(item.TempPath, item.FinalPath);
+                    writtenPaths.Add(item.FinalPath);
+                }
+                return writtenPaths;
             }
-            return writtenPaths;
+            catch
+            {
+                for (var i = 0; i < staged.Count; i++)
+                {
+                    try
+                    {
+                        if (File.Exists(staged[i].TempPath))
+                            File.Delete(staged[i].TempPath);
+                    }
+                    catch
+                    {
+                    }
+                }
+                throw;
+            }
+        }
+
+        private static string NormalizeDirectoryPath(string path)
+        {
+            var fullPath = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(fullPath);
+            var minLength = string.IsNullOrEmpty(root) ? 0 : root.Length;
+            var end = fullPath.Length;
+            while (end > minLength &&
+                   (fullPath[end - 1] == Path.DirectorySeparatorChar || fullPath[end - 1] == Path.AltDirectorySeparatorChar))
+            {
+                end--;
+            }
+            return end == fullPath.Length ? fullPath : fullPath.Substring(0, end);
+        }
+
+        private static bool AreSameDirectory(string pathA, string pathB)
+        {
+            var normalizedA = NormalizeDirectoryPath(pathA);
+            var normalizedB = NormalizeDirectoryPath(pathB);
+            var comparison = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            return string.Equals(normalizedA, normalizedB, comparison);
+        }
+
+        private readonly struct StagedArchiveWrite
+        {
+            public string TempPath { get; }
+            public string FinalPath { get; }
+
+            public StagedArchiveWrite(string tempPath, string finalPath)
+            {
+                TempPath = tempPath;
+                FinalPath = finalPath;
+            }
         }
 
         private readonly struct MatchedSceneArc

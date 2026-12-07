@@ -574,10 +574,10 @@ namespace IntelOrca.Biohazard.Tests.Mt
             // A. Batch rewrite by original unpatched file offsets despite +/-2 byte opcode conversions
             var offsetPatched = tr0f.PatchDoorsAtOffsets(new Dictionary<int, EventScriptDoorPatch>
             {
-                [0x0109] = new EventScriptDoorPatch(12, 0, cameraCut: 1),
-                [0x011C] = new EventScriptDoorPatch(5, 0, clearCameraCut: true),
-                [0x0193] = new EventScriptDoorPatch(4, 0, cameraCut: 2),
-                [0x01FF] = new EventScriptDoorPatch(4, 0, clearCameraCut: true),
+                [0x0109] = new EventScriptDoorPatch(12, 0, cameraCut: 1, expectedTarget: new EventScriptDoorTarget(8, 3)),
+                [0x011C] = new EventScriptDoorPatch(5, 0, clearCameraCut: true, expectedTarget: new EventScriptDoorTarget(17, 1)),
+                [0x0193] = new EventScriptDoorPatch(4, 0, cameraCut: 2, expectedTarget: new EventScriptDoorTarget(17, 0)),
+                [0x01FF] = new EventScriptDoorPatch(4, 0, clearCameraCut: true, expectedTarget: new EventScriptDoorTarget(17, 0)),
             });
 
             Assert.Equal(tr0f.Data.Length - 2, offsetPatched.Data.Length);
@@ -636,6 +636,18 @@ namespace IntelOrca.Biohazard.Tests.Mt
             Assert.Equal(EventScriptOpcode.door_camera, targetDoors[3].Opcode);
             Assert.Equal(new EventScriptDoorTarget(4, 0), targetDoors[3].Target);
             Assert.Equal((ushort)1, targetDoors[3].CameraCut);
+
+            // C. Wrong ExpectedTarget on tr0f throws with offset + both targets and leaves the builder unchanged
+            var tr0fBuilder = tr0f.ToBuilder();
+            var mismatchEx = Assert.Throws<InvalidOperationException>(() => tr0fBuilder.PatchDoorsAtOffsets(new Dictionary<int, EventScriptDoorPatch>
+            {
+                [0x0109] = new EventScriptDoorPatch(12, 0, expectedTarget: new EventScriptDoorTarget(8, 3)),
+                [0x011C] = new EventScriptDoorPatch(5, 0, clearCameraCut: true, expectedTarget: new EventScriptDoorTarget(17, 0)),
+            }));
+            Assert.Contains("0x11C", mismatchEx.Message);
+            Assert.Contains(new EventScriptDoorTarget(17, 1).ToString(), mismatchEx.Message);
+            Assert.Contains(new EventScriptDoorTarget(17, 0).ToString(), mismatchEx.Message);
+            Assert.Equal(tr0f.Data.ToArray(), tr0fBuilder.ToEventScriptFile().Data.ToArray());
         }
 
         /// <summary>
@@ -717,6 +729,24 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 Assert.Equal(0, calls);
                 Assert.Contains("tr02.arc", ex.Message);
                 Assert.Contains("tr10.arc", ex.Message);
+
+                // D. Same-directory output on copies of tr0f.arc and tr21.arc is rejected without modifying files
+                var sameDirIn = Path.Combine(tempRoot, "same-dir-in");
+                Directory.CreateDirectory(sameDirIn);
+                var tr0fCopyPath = Path.Combine(sameDirIn, "tr0f.arc");
+                var tr21CopyPath = Path.Combine(sameDirIn, "tr21.arc");
+                File.Copy(Path.Combine(SceneArcDirectory, "tr0f.arc"), tr0fCopyPath);
+                File.Copy(Path.Combine(SceneArcDirectory, "tr21.arc"), tr21CopyPath);
+                var tr0fBefore = File.ReadAllBytes(tr0fCopyPath);
+                var tr21Before = File.ReadAllBytes(tr21CopyPath);
+
+                calls = 0;
+                var sameEx = Assert.Throws<ArgumentException>(() =>
+                    EventScriptSceneArc.PatchScriptInAllSceneArcs(sameDirIn, "tr0f", sameDirIn + "/", _ => calls++));
+                Assert.Equal("outputDirectory", sameEx.ParamName);
+                Assert.Equal(0, calls);
+                Assert.Equal(tr0fBefore, File.ReadAllBytes(tr0fCopyPath));
+                Assert.Equal(tr21Before, File.ReadAllBytes(tr21CopyPath));
             }
             finally
             {

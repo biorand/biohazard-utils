@@ -752,13 +752,13 @@ namespace IntelOrca.Biohazard.Tests.Mt
             var off1 = baseline.Instructions[2].Offset;
             var off2 = baseline.Instructions[3].Offset;
 
-            // Patch earlier size-changing doors + later door using original offsets in one call
+            // Patch earlier size-changing doors + later door using original offsets in one call (with ExpectedTarget verified)
             var patchedBuilder = baseline.ToBuilder();
             var updatedMap = patchedBuilder.PatchDoorsAtOffsets(new Dictionary<int, EventScriptDoorPatch>
             {
-                [off0] = new EventScriptDoorPatch(36, 3, cameraCut: 7),
-                [off1] = new EventScriptDoorPatch(5, 0, clearCameraCut: true),
-                [off2] = new EventScriptDoorPatch(4, 1, doorModelId: 90, doorDirection: 1, cameraCut: 2),
+                [off0] = new EventScriptDoorPatch(36, 3, cameraCut: 7, expectedTarget: new EventScriptDoorTarget(12, 2)),
+                [off1] = new EventScriptDoorPatch(5, 0, clearCameraCut: true, expectedTarget: new EventScriptDoorTarget(17, 1)),
+                [off2] = new EventScriptDoorPatch(4, 1, doorModelId: 90, doorDirection: 1, cameraCut: 2, expectedTarget: new EventScriptDoorTarget(17, 0)),
             });
 
             Assert.Equal(3, updatedMap.Count);
@@ -852,17 +852,53 @@ namespace IntelOrca.Biohazard.Tests.Mt
             }));
             Assert.Equal(nfBefore, nfAtomic.ToEventScriptFile().Data.ToArray());
 
+            // Mismatched ExpectedTarget alongside a valid patch in the same batch mutates nothing
+            var atomicWrongExpected = baseline.ToBuilder();
+            var mismatchEx = Assert.Throws<InvalidOperationException>(() => atomicWrongExpected.PatchDoorsAtOffsets(new Dictionary<int, EventScriptDoorPatch>
+            {
+                [off0] = new EventScriptDoorPatch(99, 0, cameraCut: 3, expectedTarget: new EventScriptDoorTarget(12, 2)),
+                [off1] = new EventScriptDoorPatch(5, 0, clearCameraCut: true, expectedTarget: new EventScriptDoorTarget(17, 0)),
+            }));
+            Assert.Contains($"0x{off1:X}", mismatchEx.Message);
+            Assert.Contains(new EventScriptDoorTarget(17, 1).ToString(), mismatchEx.Message);
+            Assert.Contains(new EventScriptDoorTarget(17, 0).ToString(), mismatchEx.Message);
+            Assert.Equal(beforeBytes, atomicWrongExpected.ToEventScriptFile().Data.ToArray());
+
+            // Single-instruction PatchDoor / PatchDoorAtOffset enforce ValidatePatchForInstruction
+            var singleBuilder = baseline.ToBuilder();
+            var singleMismatchEx = Assert.Throws<InvalidOperationException>(() =>
+                singleBuilder.PatchDoorAtOffset(off1, new EventScriptDoorPatch(5, 0, expectedTarget: new EventScriptDoorTarget(17, 0))));
+            Assert.Contains($"0x{off1:X}", singleMismatchEx.Message);
+            Assert.Contains(new EventScriptDoorTarget(17, 1).ToString(), singleMismatchEx.Message);
+            Assert.Contains(new EventScriptDoorTarget(17, 0).ToString(), singleMismatchEx.Message);
+            Assert.Throws<InvalidOperationException>(() =>
+                singleBuilder.PatchDoor(singleBuilder.Instructions[2], new EventScriptDoorPatch(5, 0, expectedTarget: new EventScriptDoorTarget(17, 0))));
+            var nonDoorArgEx = Assert.Throws<ArgumentException>(() =>
+                singleBuilder.PatchDoor(singleBuilder.Instructions[0], new EventScriptDoorPatch(5, 0)));
+            Assert.Equal("patch", nonDoorArgEx.ParamName);
+            var nonDoorOffEx = Assert.Throws<ArgumentException>(() =>
+                singleBuilder.PatchDoorAtOffset(baseline.Instructions[0].Offset, new EventScriptDoorPatch(5, 0)));
+            Assert.Equal("patch", nonDoorOffEx.ParamName);
+            Assert.Equal(beforeBytes, singleBuilder.ToEventScriptFile().Data.ToArray());
+
             // EventScriptDoorPatch ctor validation and value equality
             Assert.Throws<ArgumentException>(() => new EventScriptDoorPatch(1, 0, cameraCut: 1, clearCameraCut: true));
+            var expectedOrig = new EventScriptDoorTarget(5, 0);
             var p1 = new EventScriptDoorPatch(5, 0, doorModelId: 12, doorDirection: 1, clearCameraCut: true);
             var p2 = new EventScriptDoorPatch(new EventScriptDoorTarget(5, 0), 12, 1, null, true);
             var p3 = new EventScriptDoorPatch(5, 0, cameraCut: 2);
+            var pWithExp1 = new EventScriptDoorPatch(6, 0, expectedTarget: expectedOrig);
+            var pWithExp2 = new EventScriptDoorPatch(new EventScriptDoorTarget(6, 0), expectedTarget: expectedOrig);
             Assert.True(p1 == p2);
             Assert.True(p1 != p3);
+            Assert.True(p1 != pWithExp1);
+            Assert.True(pWithExp1 == pWithExp2);
+            Assert.Equal(pWithExp1.GetHashCode(), pWithExp2.GetHashCode());
             Assert.True(p1.Equals((object)p2));
             Assert.Equal(p1.GetHashCode(), p2.GetHashCode());
             Assert.Contains("clearCameraCut=true", p1.ToString());
             Assert.Contains("cut=2", p3.ToString());
+            Assert.Contains($"expected=({expectedOrig})", pWithExp1.ToString());
         }
 
         [Fact]
@@ -1002,6 +1038,39 @@ namespace IntelOrca.Biohazard.Tests.Mt
                 var reloadedScript = EventScriptSceneArc.ReadScript(reloadedTr10, "tr02");
                 Assert.Equal(EventScriptOpcode.door, reloadedScript.Instructions[6].Opcode);
                 Assert.Equal(new EventScriptDoorTarget(5, 0), reloadedScript.Instructions[6].DoorTarget);
+
+                // 2b. Re-writing into an already-populated separate outputDir replaces existing files without leftover temps
+                calls = 0;
+                var rewrittenPaths = EventScriptSceneArc.PatchScriptInAllSceneArcs(inputDir, "tr02", outputDir, b =>
+                {
+                    calls++;
+                    Assert.Equal(1, b.PatchDoorsByTarget(new EventScriptDoorTarget(17, 1), new EventScriptDoorTarget(6, 2), clearCameraCut: true));
+                });
+                Assert.Equal(1, calls);
+                Assert.Equal(new[] { "tr02.arc", "tr10.arc" }, rewrittenPaths.Select(Path.GetFileName).ToArray());
+                Assert.Empty(Directory.GetFiles(outputDir, "*.tmp"));
+                Assert.Equal(new EventScriptDoorTarget(6, 2), EventScriptSceneArc.ReadScript(new ArcFile(Path.Combine(outputDir, "tr02.arc")), "tr02").Instructions[6].DoorTarget);
+
+                // 2c. Same directory (including trailing separators and '.' segments) is rejected without modifying inputs
+                var tr02DiskBytes = File.ReadAllBytes(Path.Combine(inputDir, "tr02.arc"));
+                var tr10DiskBytes = File.ReadAllBytes(Path.Combine(inputDir, "tr10.arc"));
+                var sameDirForms = new[]
+                {
+                    inputDir,
+                    inputDir + Path.DirectorySeparatorChar,
+                    inputDir + "/",
+                    Path.Combine(inputDir, "."),
+                };
+                foreach (var sameDir in sameDirForms)
+                {
+                    calls = 0;
+                    var sameEx = Assert.Throws<ArgumentException>(() =>
+                        EventScriptSceneArc.PatchScriptInAllSceneArcs(inputDir, "tr02", sameDir, _ => calls++));
+                    Assert.Equal("outputDirectory", sameEx.ParamName);
+                    Assert.Equal(0, calls);
+                }
+                Assert.Equal(tr02DiskBytes, File.ReadAllBytes(Path.Combine(inputDir, "tr02.arc")));
+                Assert.Equal(tr10DiskBytes, File.ReadAllBytes(Path.Combine(inputDir, "tr10.arc")));
 
                 // 3. Diverging copy across sharing ARCs throws InvalidDataException before calling patchAction or creating outputDir
                 var divergedScript = script.PatchDoorAtOffset(script.Instructions[5].Offset, new EventScriptDoorTarget(99, 0));

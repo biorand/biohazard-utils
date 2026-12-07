@@ -272,6 +272,9 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 EventScriptBuilderInstruction doorInstruction,
                 EventScriptDoorPatch patch)
             {
+                if (doorInstruction == null)
+                    throw new ArgumentNullException(nameof(doorInstruction));
+                ValidatePatchForInstruction(doorInstruction, patch, nameof(patch));
                 return PatchDoor(doorInstruction, patch.Target, patch.DoorModelId, patch.DoorDirection, patch.CameraCut, patch.ClearCameraCut);
             }
 
@@ -311,7 +314,16 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             /// </summary>
             public EventScriptBuilderInstruction PatchDoorAtOffset(int offset, EventScriptDoorPatch patch)
             {
-                return PatchDoorAtOffset(offset, patch.Target, patch.DoorModelId, patch.DoorDirection, patch.CameraCut, patch.ClearCameraCut);
+                var offsets = ComputeInstructionOffsets();
+                foreach (var kvp in offsets)
+                {
+                    if (kvp.Value == offset)
+                    {
+                        ValidatePatchForInstruction(kvp.Key, patch, nameof(patch), offset);
+                        return PatchDoor(kvp.Key, patch.Target, patch.DoorModelId, patch.DoorDirection, patch.CameraCut, patch.ClearCameraCut);
+                    }
+                }
+                throw new ArgumentException($"No instruction starts at file offset 0x{offset:X}.", nameof(offset));
             }
 
             /// <summary>
@@ -319,6 +331,10 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             /// builder's current layout before applying any mutations, so <c>door</c> &lt;-&gt; <c>door_camera</c>
             /// length changes never shift subsequent offset lookups in the batch.
             /// </summary>
+            /// <remarks>
+            /// When <see cref="EventScriptDoorPatch.ExpectedTarget"/> is set, each resolved door instruction is
+            /// verified against its expected original target during the resolve pass before any mutation occurs.
+            /// </remarks>
             /// <returns>
             /// A map from each original key in <paramref name="patchesByOffset"/> to the resulting
             /// <see cref="EventScriptBuilderInstruction"/> in <see cref="Instructions"/>.
@@ -341,10 +357,8 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 {
                     if (!instructionByOffset.TryGetValue(kvp.Key, out var insn))
                         throw new ArgumentException($"No instruction starts at file offset 0x{kvp.Key:X}.", nameof(patchesByOffset));
-                    if (!insn.IsDoor)
-                        throw new ArgumentException($"Instruction {insn.Info.Name} at file offset 0x{kvp.Key:X} is not a door opcode.", nameof(patchesByOffset));
 
-                    ValidatePatchForInstruction(insn, kvp.Value, nameof(patchesByOffset));
+                    ValidatePatchForInstruction(insn, kvp.Value, nameof(patchesByOffset), kvp.Key);
                     resolved.Add(new PendingOffsetPatch(kvp.Key, insn, kvp.Value));
                 }
 
@@ -352,7 +366,13 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 for (var i = 0; i < resolved.Count; i++)
                 {
                     var item = resolved[i];
-                    var updated = PatchDoor(item.Instruction, item.Patch);
+                    var updated = PatchDoor(
+                        item.Instruction,
+                        item.Patch.Target,
+                        item.Patch.DoorModelId,
+                        item.Patch.DoorDirection,
+                        item.Patch.CameraCut,
+                        item.Patch.ClearCameraCut);
                     result.Add(item.Offset, updated);
                 }
                 return result;
@@ -463,12 +483,26 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             private static void ValidatePatchForInstruction(
                 EventScriptBuilderInstruction doorInstruction,
                 EventScriptDoorPatch patch,
-                string paramName)
+                string paramName,
+                int? offset = null)
             {
                 if (!doorInstruction.IsDoor)
-                    throw new ArgumentException($"Instruction {doorInstruction.Info.Name} is not a door opcode.", paramName);
+                {
+                    var message = offset.HasValue
+                        ? $"Instruction {doorInstruction.Info.Name} at file offset 0x{offset.Value:X} is not a door opcode."
+                        : $"Instruction {doorInstruction.Info.Name} is not a door opcode.";
+                    throw new ArgumentException(message, paramName);
+                }
                 if (patch.CameraCut.HasValue && patch.ClearCameraCut)
                     throw new ArgumentException("Cannot specify both cameraCut and clearCameraCut.", paramName);
+                if (patch.ExpectedTarget.HasValue && doorInstruction.DoorTarget != patch.ExpectedTarget.Value)
+                {
+                    var location = offset.HasValue
+                        ? $"Door at file offset 0x{offset.Value:X}"
+                        : "Door instruction";
+                    throw new InvalidOperationException(
+                        $"{location} targets ({doorInstruction.DoorTarget}), expected ({patch.ExpectedTarget.Value}).");
+                }
                 if (patch.CameraCut.HasValue && doorInstruction.Opcode == EventScriptOpcode.door_no_fade_out)
                     throw new InvalidOperationException("door_no_fade_out does not have a camera cut variant.");
             }
