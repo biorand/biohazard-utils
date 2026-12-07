@@ -52,6 +52,98 @@ namespace IntelOrca.Biohazard.Mt.EventScript
     }
 
     /// <summary>
+    /// Parameters for patching a door instruction, including optional per-target overrides for
+    /// door model, direction, or camera cut conversion (<c>door</c> &lt;-&gt; <c>door_camera</c>).
+    /// </summary>
+    public readonly struct EventScriptDoorPatch : IEquatable<EventScriptDoorPatch>
+    {
+        public EventScriptDoorTarget Target { get; }
+        public ushort? DoorModelId { get; }
+        public ushort? DoorDirection { get; }
+        public ushort? CameraCut { get; }
+        public bool ClearCameraCut { get; }
+
+        public EventScriptDoorPatch(
+            EventScriptDoorTarget target,
+            ushort? doorModelId = null,
+            ushort? doorDirection = null,
+            ushort? cameraCut = null,
+            bool clearCameraCut = false)
+        {
+            if (cameraCut.HasValue && clearCameraCut)
+                throw new ArgumentException("Cannot specify both cameraCut and clearCameraCut.", nameof(clearCameraCut));
+
+            Target = target;
+            DoorModelId = doorModelId;
+            DoorDirection = doorDirection;
+            CameraCut = cameraCut;
+            ClearCameraCut = clearCameraCut;
+        }
+
+        public EventScriptDoorPatch(
+            ushort targetRoomId,
+            byte targetEntry,
+            ushort? doorModelId = null,
+            ushort? doorDirection = null,
+            ushort? cameraCut = null,
+            bool clearCameraCut = false)
+            : this(new EventScriptDoorTarget(targetRoomId, targetEntry), doorModelId, doorDirection, cameraCut, clearCameraCut)
+        {
+        }
+
+        public bool Equals(EventScriptDoorPatch other)
+        {
+            return Target.Equals(other.Target) &&
+                   DoorModelId == other.DoorModelId &&
+                   DoorDirection == other.DoorDirection &&
+                   CameraCut == other.CameraCut &&
+                   ClearCameraCut == other.ClearCameraCut;
+        }
+
+        public override bool Equals(object? obj)
+        {
+            return obj is EventScriptDoorPatch other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = Target.GetHashCode();
+                hash = (hash * 397) ^ DoorModelId.GetHashCode();
+                hash = (hash * 397) ^ DoorDirection.GetHashCode();
+                hash = (hash * 397) ^ CameraCut.GetHashCode();
+                hash = (hash * 397) ^ ClearCameraCut.GetHashCode();
+                return hash;
+            }
+        }
+
+        public static bool operator ==(EventScriptDoorPatch left, EventScriptDoorPatch right)
+        {
+            return left.Equals(right);
+        }
+
+        public static bool operator !=(EventScriptDoorPatch left, EventScriptDoorPatch right)
+        {
+            return !left.Equals(right);
+        }
+
+        public override string ToString()
+        {
+            var text = Target.ToString();
+            if (DoorModelId.HasValue)
+                text += string.Format(CultureInfo.InvariantCulture, ", model={0}", DoorModelId.Value);
+            if (DoorDirection.HasValue)
+                text += string.Format(CultureInfo.InvariantCulture, ", dir={0}", DoorDirection.Value);
+            if (ClearCameraCut)
+                text += ", clearCameraCut=true";
+            else if (CameraCut.HasValue)
+                text += string.Format(CultureInfo.InvariantCulture, ", cut={0}", CameraCut.Value);
+            return text;
+        }
+    }
+
+    /// <summary>
     /// Summary of a door instruction inside an <see cref="EventScriptFile"/> together with
     /// all trigger indices whose control-flow graph reaches it.
     /// </summary>
@@ -94,6 +186,23 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             return CameraCut.HasValue
                 ? string.Format(CultureInfo.InvariantCulture, "{0}, cut={1}", baseText, CameraCut.Value)
                 : baseText;
+        }
+    }
+
+    /// <summary>
+    /// A rebuilt scene archive paired with its source path after patching a shared <c>.bes2</c> script.
+    /// </summary>
+    public readonly struct EventScriptPatchedSceneArc
+    {
+        public string SourcePath { get; }
+        public string FileName { get; }
+        public ArcFile Archive { get; }
+
+        public EventScriptPatchedSceneArc(string sourcePath, ArcFile archive)
+        {
+            SourcePath = sourcePath ?? throw new ArgumentNullException(nameof(sourcePath));
+            Archive = archive ?? throw new ArgumentNullException(nameof(archive));
+            FileName = Path.GetFileName(sourcePath) ?? sourcePath;
         }
     }
 
@@ -188,6 +297,15 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             return matches;
         }
 
+        /// <summary>
+        /// Patches <c>event\&lt;scriptStem&gt;.bes2</c> inside a single scene <see cref="ArcFile"/>.
+        /// </summary>
+        /// <remarks>
+        /// Many RE0 rooms share one canonical <c>.bes2</c> script across multiple <c>bgchange.bct2</c>
+        /// variant archives. Prefer <see cref="PatchScriptInAllSceneArcs(string, string, Action{EventScriptFile.Builder})"/>
+        /// or <see cref="PatchScriptInAllSceneArcs(string, string, string, Action{EventScriptFile.Builder})"/>
+        /// when deploying patched scene archives so no variant archive is left stale.
+        /// </remarks>
         public static ArcFile PatchDoorsInSceneArc(ArcFile arc, string scriptStem, Action<EventScriptFile.Builder> patchAction)
         {
             if (arc == null)
@@ -199,6 +317,110 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             var builder = script.ToBuilder();
             patchAction(builder);
             return ReplaceScript(arc, scriptStem, builder.ToEventScriptFile());
+        }
+
+        /// <summary>
+        /// Locates every scene <c>.arc</c> under <paramref name="sceneArcDirectory"/> containing
+        /// <c>event\&lt;scriptStem&gt;.bes2</c> (including <c>bgchange.bct2</c> variant archives),
+        /// verifies that all copies are byte-identical, applies <paramref name="patchAction"/> once,
+        /// and replaces the script in every sharing archive while preserving all untouched compressed streams.
+        /// </summary>
+        public static IReadOnlyList<EventScriptPatchedSceneArc> PatchScriptInAllSceneArcs(
+            string sceneArcDirectory,
+            string scriptStem,
+            Action<EventScriptFile.Builder> patchAction)
+        {
+            if (sceneArcDirectory == null)
+                throw new ArgumentNullException(nameof(sceneArcDirectory));
+            if (!Directory.Exists(sceneArcDirectory))
+                throw new DirectoryNotFoundException($"Scene archive directory not found: '{sceneArcDirectory}'.");
+            if (patchAction == null)
+                throw new ArgumentNullException(nameof(patchAction));
+
+            var entryPath = GetArchiveEntryPath(scriptStem);
+            var arcFiles = Directory.GetFiles(sceneArcDirectory, "*.arc");
+            Array.Sort(arcFiles, StringComparer.OrdinalIgnoreCase);
+
+            var matched = new List<MatchedSceneArc>();
+            foreach (var arcPath in arcFiles)
+            {
+                var arc = new ArcFile(arcPath);
+                var entryIndex = arc.IndexOf(entryPath, EventScriptTypeHash);
+                if (entryIndex != -1)
+                    matched.Add(new MatchedSceneArc(arcPath, arc, entryIndex));
+            }
+
+            if (matched.Count == 0)
+                throw new FileNotFoundException($"No scene archive in '{sceneArcDirectory}' contains script '{GetArchiveScriptPath(scriptStem)}'.");
+
+            var baselineData = matched[0].Archive.GetFileData(matched[0].EntryIndex);
+            for (var i = 1; i < matched.Count; i++)
+            {
+                var copyData = matched[i].Archive.GetFileData(matched[i].EntryIndex);
+                if (!baselineData.Span.SequenceEqual(copyData.Span))
+                {
+                    throw new InvalidDataException(
+                        $"Script '{GetArchiveScriptPath(scriptStem)}' differs between '{Path.GetFileName(matched[0].Path)}' ({baselineData.Length} bytes) and '{Path.GetFileName(matched[i].Path)}' ({copyData.Length} bytes).");
+                }
+            }
+
+            var script = new EventScriptFile(baselineData);
+            var builder = script.ToBuilder();
+            patchAction(builder);
+            var patchedScript = builder.ToEventScriptFile();
+
+            var result = new List<EventScriptPatchedSceneArc>(matched.Count);
+            foreach (var item in matched)
+            {
+                var arcBuilder = item.Archive.ToBuilder();
+                arcBuilder.Replace(item.EntryIndex, patchedScript.Data);
+                result.Add(new EventScriptPatchedSceneArc(item.Path, arcBuilder.ToArcFile()));
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Locates every scene <c>.arc</c> under <paramref name="sceneArcDirectory"/> containing
+        /// <c>event\&lt;scriptStem&gt;.bes2</c>, verifies all copies are byte-identical, applies
+        /// <paramref name="patchAction"/> once, and writes every rebuilt archive into
+        /// <paramref name="outputDirectory"/>.
+        /// </summary>
+        public static IReadOnlyList<string> PatchScriptInAllSceneArcs(
+            string sceneArcDirectory,
+            string scriptStem,
+            string outputDirectory,
+            Action<EventScriptFile.Builder> patchAction)
+        {
+            if (outputDirectory == null)
+                throw new ArgumentNullException(nameof(outputDirectory));
+            if (string.IsNullOrWhiteSpace(outputDirectory))
+                throw new ArgumentException("Output directory cannot be whitespace.", nameof(outputDirectory));
+
+            var patchedArcs = PatchScriptInAllSceneArcs(sceneArcDirectory, scriptStem, patchAction);
+            Directory.CreateDirectory(outputDirectory);
+
+            var writtenPaths = new List<string>(patchedArcs.Count);
+            foreach (var patched in patchedArcs)
+            {
+                var outPath = Path.Combine(outputDirectory, patched.FileName);
+                File.WriteAllBytes(outPath, patched.Archive.Data.ToArray());
+                writtenPaths.Add(outPath);
+            }
+            return writtenPaths;
+        }
+
+        private readonly struct MatchedSceneArc
+        {
+            public string Path { get; }
+            public ArcFile Archive { get; }
+            public int EntryIndex { get; }
+
+            public MatchedSceneArc(string path, ArcFile archive, int entryIndex)
+            {
+                Path = path;
+                Archive = archive;
+                EntryIndex = entryIndex;
+            }
         }
 
         private static string NormalizeScriptStem(string scriptStem)

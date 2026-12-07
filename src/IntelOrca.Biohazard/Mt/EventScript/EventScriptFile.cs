@@ -217,6 +217,29 @@ namespace IntelOrca.Biohazard.Mt.EventScript
             return builder.ToEventScriptFile();
         }
 
+        public EventScriptFile PatchDoorAtOffset(int offset, EventScriptDoorPatch patch)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoorAtOffset(offset, patch);
+            return builder.ToEventScriptFile();
+        }
+
+        public EventScriptFile PatchDoorsAtOffsets(IReadOnlyDictionary<int, EventScriptDoorPatch> patchesByOffset)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoorsAtOffsets(patchesByOffset);
+            return builder.ToEventScriptFile();
+        }
+
+        public EventScriptFile PatchDoorsAtOffsets(
+            IReadOnlyDictionary<int, EventScriptDoorTarget> targetsByOffset,
+            bool clearCameraCut = false)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoorsAtOffsets(targetsByOffset, clearCameraCut);
+            return builder.ToEventScriptFile();
+        }
+
         public EventScriptFile PatchDoorsByTarget(
             EventScriptDoorTarget oldTarget,
             EventScriptDoorTarget newTarget,
@@ -227,6 +250,29 @@ namespace IntelOrca.Biohazard.Mt.EventScript
         {
             var builder = ToBuilder();
             builder.PatchDoorsByTarget(oldTarget, newTarget, doorModelId, doorDirection, cameraCut, clearCameraCut);
+            return builder.ToEventScriptFile();
+        }
+
+        public EventScriptFile PatchDoorsByTarget(EventScriptDoorTarget oldTarget, EventScriptDoorPatch patch)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoorsByTarget(oldTarget, patch);
+            return builder.ToEventScriptFile();
+        }
+
+        public EventScriptFile PatchDoors(
+            IReadOnlyDictionary<EventScriptDoorTarget, EventScriptDoorTarget> targetMap,
+            bool clearCameraCut = false)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoors(targetMap, clearCameraCut);
+            return builder.ToEventScriptFile();
+        }
+
+        public EventScriptFile PatchDoors(IReadOnlyDictionary<EventScriptDoorTarget, EventScriptDoorPatch> patchMap)
+        {
+            var builder = ToBuilder();
+            builder.PatchDoors(patchMap);
             return builder.ToEventScriptFile();
         }
 

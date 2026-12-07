@@ -562,6 +562,169 @@ namespace IntelOrca.Biohazard.Tests.Mt
             }
         }
 
+        /// <summary>
+        /// Verifies multi-door original-offset patching across a door &lt;-&gt; door_camera size change
+        /// and per-target camera-cut control on tr0f.bes2 (whose 0x011C door uses cut=4 while 0x0193/0x01FF use cut=0).
+        /// </summary>
+        [Re0Fact]
+        public void EndToEnd_Tr0f_OriginalOffsetBatchAndPerTargetCameraCut()
+        {
+            var tr0f = new EventScriptFile(Path.Combine(EventDirectory, "tr0f.bes2"));
+
+            // A. Batch rewrite by original unpatched file offsets despite +/-2 byte opcode conversions
+            var offsetPatched = tr0f.PatchDoorsAtOffsets(new Dictionary<int, EventScriptDoorPatch>
+            {
+                [0x0109] = new EventScriptDoorPatch(12, 0, cameraCut: 1),
+                [0x011C] = new EventScriptDoorPatch(5, 0, clearCameraCut: true),
+                [0x0193] = new EventScriptDoorPatch(4, 0, cameraCut: 2),
+                [0x01FF] = new EventScriptDoorPatch(4, 0, clearCameraCut: true),
+            });
+
+            Assert.Equal(tr0f.Data.Length - 2, offsetPatched.Data.Length);
+            Assert.False(string.IsNullOrWhiteSpace(offsetPatched.Disassemble()));
+            foreach (var insn in offsetPatched.Instructions)
+            {
+                if (insn.HasBranchTarget && insn.BranchTargetOffset!.Value != 0)
+                    Assert.NotEqual(-1, offsetPatched.IndexOfInstructionAtOffset((int)insn.BranchTargetOffset.Value));
+            }
+
+            var offsetDoors = offsetPatched.GetDoors();
+            Assert.Equal(4, offsetDoors.Count);
+            Assert.Equal(EventScriptOpcode.door_camera, offsetDoors[0].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(12, 0), offsetDoors[0].Target);
+            Assert.Equal((ushort)1, offsetDoors[0].CameraCut);
+
+            Assert.Equal(EventScriptOpcode.door, offsetDoors[1].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(5, 0), offsetDoors[1].Target);
+            Assert.Null(offsetDoors[1].CameraCut);
+
+            Assert.Equal(EventScriptOpcode.door_camera, offsetDoors[2].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(4, 0), offsetDoors[2].Target);
+            Assert.Equal((ushort)2, offsetDoors[2].CameraCut);
+
+            Assert.Equal(EventScriptOpcode.door, offsetDoors[3].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(4, 0), offsetDoors[3].Target);
+            Assert.Null(offsetDoors[3].CameraCut);
+
+            // B. Per-target PatchDoors: clear cut=4 on tr11:1 (0x011C) while setting cut=1 on tr11:0 (0x0193 & 0x01FF)
+            var targetPatched = tr0f.PatchDoors(new Dictionary<EventScriptDoorTarget, EventScriptDoorPatch>
+            {
+                [new EventScriptDoorTarget(17, 1)] = new EventScriptDoorPatch(5, 0, clearCameraCut: true),
+                [new EventScriptDoorTarget(17, 0)] = new EventScriptDoorPatch(4, 0, cameraCut: 1),
+            });
+
+            Assert.Equal(tr0f.Data.Length - 2, targetPatched.Data.Length);
+            foreach (var insn in targetPatched.Instructions)
+            {
+                if (insn.HasBranchTarget && insn.BranchTargetOffset!.Value != 0)
+                    Assert.NotEqual(-1, targetPatched.IndexOfInstructionAtOffset((int)insn.BranchTargetOffset.Value));
+            }
+
+            var targetDoors = targetPatched.GetDoors();
+            Assert.Equal(4, targetDoors.Count);
+            Assert.Equal(EventScriptOpcode.door, targetDoors[0].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(8, 3), targetDoors[0].Target);
+
+            Assert.Equal(EventScriptOpcode.door, targetDoors[1].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(5, 0), targetDoors[1].Target);
+            Assert.Null(targetDoors[1].CameraCut);
+
+            Assert.Equal(EventScriptOpcode.door_camera, targetDoors[2].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(4, 0), targetDoors[2].Target);
+            Assert.Equal((ushort)1, targetDoors[2].CameraCut);
+
+            Assert.Equal(EventScriptOpcode.door_camera, targetDoors[3].Opcode);
+            Assert.Equal(new EventScriptDoorTarget(4, 0), targetDoors[3].Target);
+            Assert.Equal((ushort)1, targetDoors[3].CameraCut);
+        }
+
+        /// <summary>
+        /// Verifies single-call patching across all sharing scene archives for tr02 ({tr02,tr10,tr1b}.arc)
+        /// and tr0f ({tr0f,tr21}.arc), plus mismatch detection when one variant diverges.
+        /// </summary>
+        [Re0Fact]
+        public void EndToEnd_PatchScriptInAllSceneArcs_VariantsAndDivergence()
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), $"re0-scene-batch-{Guid.NewGuid():N}");
+            var outDir = Path.Combine(tempRoot, "out");
+            var divergedInDir = Path.Combine(tempRoot, "diverged-in");
+
+            try
+            {
+                // A. Write patched tr02 across tr02.arc, tr10.arc, tr1b.arc in one call
+                var calls = 0;
+                var written = EventScriptSceneArc.PatchScriptInAllSceneArcs(SceneArcDirectory, "tr02", outDir, builder =>
+                {
+                    calls++;
+                    Assert.Equal(1, builder.PatchDoorsByTarget(new EventScriptDoorTarget(5, 0), new EventScriptDoorTarget(4, 0)));
+                });
+
+                Assert.Equal(1, calls);
+                Assert.Equal(new[] { "tr02.arc", "tr10.arc", "tr1b.arc" }, written.Select(Path.GetFileName).ToArray());
+
+                var tr02EntryPath = EventScriptSceneArc.GetArchiveEntryPath("tr02");
+                foreach (var outPath in written)
+                {
+                    var fileName = Path.GetFileName(outPath);
+                    var originalArc = new ArcFile(Path.Combine(SceneArcDirectory, fileName));
+                    var reloadedArc = new ArcFile(outPath);
+                    AssertOtherArcEntriesUnchanged(originalArc, reloadedArc, tr02EntryPath, EventScriptSceneArc.EventScriptTypeHash);
+
+                    var origScript = EventScriptSceneArc.ReadScript(originalArc, "tr02");
+                    var patchedScript = EventScriptSceneArc.ReadScript(reloadedArc, "tr02");
+                    Assert.Equal(new[] { 0x03CF + 3 }, DiffOffsets(origScript.Data.Span, patchedScript.Data.Span));
+                }
+
+                // B. In-memory patch on tr0f across tr0f.arc and tr21.arc with per-target camera cut handling
+                calls = 0;
+                var tr0fResults = EventScriptSceneArc.PatchScriptInAllSceneArcs(SceneArcDirectory, "tr0f", builder =>
+                {
+                    calls++;
+                    var patchedCount = builder.PatchDoors(new Dictionary<EventScriptDoorTarget, EventScriptDoorPatch>
+                    {
+                        [new EventScriptDoorTarget(17, 1)] = new EventScriptDoorPatch(5, 0, clearCameraCut: true),
+                        [new EventScriptDoorTarget(17, 0)] = new EventScriptDoorPatch(4, 0, cameraCut: 0),
+                    });
+                    Assert.Equal(3, patchedCount);
+                });
+
+                Assert.Equal(1, calls);
+                Assert.Equal(new[] { "tr0f.arc", "tr21.arc" }, tr0fResults.Select(r => r.FileName).ToArray());
+
+                var tr0fEntryPath = EventScriptSceneArc.GetArchiveEntryPath("tr0f");
+                byte[] expectedTr0fBytes = null;
+                foreach (var item in tr0fResults)
+                {
+                    var originalArc = new ArcFile(item.SourcePath);
+                    var reloadedArc = RoundTripArcThroughDisk(item.Archive, item.FileName);
+                    AssertOtherArcEntriesUnchanged(originalArc, reloadedArc, tr0fEntryPath, EventScriptSceneArc.EventScriptTypeHash);
+
+                    var patchedScript = EventScriptSceneArc.ReadScript(reloadedArc, "tr0f");
+                    if (expectedTr0fBytes == null)
+                        expectedTr0fBytes = patchedScript.Data.ToArray();
+                    else
+                        Assert.Equal(expectedTr0fBytes, patchedScript.Data.ToArray());
+                }
+
+                // C. Copying vanilla tr02.arc + patched tr10.arc into one dir fails loudly before running patchAction
+                Directory.CreateDirectory(divergedInDir);
+                File.Copy(Path.Combine(SceneArcDirectory, "tr02.arc"), Path.Combine(divergedInDir, "tr02.arc"));
+                File.Copy(Path.Combine(outDir, "tr10.arc"), Path.Combine(divergedInDir, "tr10.arc"));
+
+                calls = 0;
+                var ex = Assert.Throws<InvalidDataException>(() =>
+                    EventScriptSceneArc.PatchScriptInAllSceneArcs(divergedInDir, "tr02", _ => calls++));
+                Assert.Equal(0, calls);
+                Assert.Contains("tr02.arc", ex.Message);
+                Assert.Contains("tr10.arc", ex.Message);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, true);
+            }
+        }
+
         private static ArcFile RoundTripArcThroughDisk(ArcFile arc, string label)
         {
             var tempPath = Path.Combine(Path.GetTempPath(), $"{label}-{Guid.NewGuid():N}.arc");

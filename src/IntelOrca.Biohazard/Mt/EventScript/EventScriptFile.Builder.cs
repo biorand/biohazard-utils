@@ -268,6 +268,25 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 return doorInstruction;
             }
 
+            public EventScriptBuilderInstruction PatchDoor(
+                EventScriptBuilderInstruction doorInstruction,
+                EventScriptDoorPatch patch)
+            {
+                return PatchDoor(doorInstruction, patch.Target, patch.DoorModelId, patch.DoorDirection, patch.CameraCut, patch.ClearCameraCut);
+            }
+
+            /// <summary>
+            /// Patches the door instruction at <paramref name="offset"/> in this builder's current layout.
+            /// </summary>
+            /// <remarks>
+            /// <paramref name="offset"/> is resolved against <see cref="ComputeInstructionOffsets"/> at the
+            /// moment of the call. Converting between <c>door</c> and <c>door_camera</c> (or
+            /// <c>UpCutDoor</c> and <c>UpCutDoor_Camera</c>) changes instruction length by 2 bytes and
+            /// shifts subsequent layout offsets. When patching multiple doors using original file offsets
+            /// from an unpatched <see cref="EventScriptFile"/>, use
+            /// <see cref="PatchDoorsAtOffsets(IReadOnlyDictionary{int, EventScriptDoorPatch})"/> so all
+            /// instructions are resolved before any mutation is applied.
+            /// </remarks>
             public EventScriptBuilderInstruction PatchDoorAtOffset(
                 int offset,
                 EventScriptDoorTarget newTarget,
@@ -285,6 +304,78 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 throw new ArgumentException($"No instruction starts at file offset 0x{offset:X}.", nameof(offset));
             }
 
+            /// <summary>
+            /// Patches the door instruction at <paramref name="offset"/> in this builder's current layout.
+            /// See <see cref="PatchDoorsAtOffsets(IReadOnlyDictionary{int, EventScriptDoorPatch})"/> when
+            /// patching multiple doors using original file offsets.
+            /// </summary>
+            public EventScriptBuilderInstruction PatchDoorAtOffset(int offset, EventScriptDoorPatch patch)
+            {
+                return PatchDoorAtOffset(offset, patch.Target, patch.DoorModelId, patch.DoorDirection, patch.CameraCut, patch.ClearCameraCut);
+            }
+
+            /// <summary>
+            /// Resolves every door instruction referenced by <paramref name="patchesByOffset"/> against the
+            /// builder's current layout before applying any mutations, so <c>door</c> &lt;-&gt; <c>door_camera</c>
+            /// length changes never shift subsequent offset lookups in the batch.
+            /// </summary>
+            /// <returns>
+            /// A map from each original key in <paramref name="patchesByOffset"/> to the resulting
+            /// <see cref="EventScriptBuilderInstruction"/> in <see cref="Instructions"/>.
+            /// </returns>
+            public IReadOnlyDictionary<int, EventScriptBuilderInstruction> PatchDoorsAtOffsets(
+                IReadOnlyDictionary<int, EventScriptDoorPatch> patchesByOffset)
+            {
+                if (patchesByOffset == null)
+                    throw new ArgumentNullException(nameof(patchesByOffset));
+                if (patchesByOffset.Count == 0)
+                    return new Dictionary<int, EventScriptBuilderInstruction>();
+
+                var offsets = ComputeInstructionOffsets();
+                var instructionByOffset = new Dictionary<int, EventScriptBuilderInstruction>(offsets.Count);
+                foreach (var kvp in offsets)
+                    instructionByOffset.Add(kvp.Value, kvp.Key);
+
+                var resolved = new List<PendingOffsetPatch>(patchesByOffset.Count);
+                foreach (var kvp in patchesByOffset)
+                {
+                    if (!instructionByOffset.TryGetValue(kvp.Key, out var insn))
+                        throw new ArgumentException($"No instruction starts at file offset 0x{kvp.Key:X}.", nameof(patchesByOffset));
+                    if (!insn.IsDoor)
+                        throw new ArgumentException($"Instruction {insn.Info.Name} at file offset 0x{kvp.Key:X} is not a door opcode.", nameof(patchesByOffset));
+
+                    ValidatePatchForInstruction(insn, kvp.Value, nameof(patchesByOffset));
+                    resolved.Add(new PendingOffsetPatch(kvp.Key, insn, kvp.Value));
+                }
+
+                var result = new Dictionary<int, EventScriptBuilderInstruction>(resolved.Count);
+                for (var i = 0; i < resolved.Count; i++)
+                {
+                    var item = resolved[i];
+                    var updated = PatchDoor(item.Instruction, item.Patch);
+                    result.Add(item.Offset, updated);
+                }
+                return result;
+            }
+
+            /// <summary>
+            /// Resolves every door instruction referenced by <paramref name="targetsByOffset"/> against the
+            /// builder's current layout before applying any mutations.
+            /// </summary>
+            public IReadOnlyDictionary<int, EventScriptBuilderInstruction> PatchDoorsAtOffsets(
+                IReadOnlyDictionary<int, EventScriptDoorTarget> targetsByOffset,
+                bool clearCameraCut = false)
+            {
+                if (targetsByOffset == null)
+                    throw new ArgumentNullException(nameof(targetsByOffset));
+
+                var patches = new Dictionary<int, EventScriptDoorPatch>(targetsByOffset.Count);
+                foreach (var kvp in targetsByOffset)
+                    patches.Add(kvp.Key, new EventScriptDoorPatch(kvp.Value, clearCameraCut: clearCameraCut));
+
+                return PatchDoorsAtOffsets(patches);
+            }
+
             public int PatchDoorsByTarget(
                 EventScriptDoorTarget oldTarget,
                 EventScriptDoorTarget newTarget,
@@ -299,6 +390,31 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                 return matches.Count;
             }
 
+            public int PatchDoorsByTarget(EventScriptDoorTarget oldTarget, EventScriptDoorPatch patch)
+            {
+                var matches = FindDoorsByTarget(oldTarget);
+                for (var i = 0; i < matches.Count; i++)
+                    ValidatePatchForInstruction(matches[i], patch, nameof(patch));
+
+                for (var i = 0; i < matches.Count; i++)
+                    PatchDoor(matches[i], patch);
+                return matches.Count;
+            }
+
+            /// <summary>
+            /// Non-cascadingly rewrites all doors whose current <see cref="EventScriptBuilderInstruction.DoorTarget"/>
+            /// appears in <paramref name="targetMap"/>.
+            /// </summary>
+            /// <remarks>
+            /// When <paramref name="clearCameraCut"/> is <see langword="false"/>, any remapped <c>door_camera</c>
+            /// instruction retains its original camera cut index. For example, shipped <c>tr0f.bes2</c> at
+            /// <c>0x011C</c> (<c>tr0f -&gt; tr11:1</c>) uses <c>door_camera cut=4</c> (whereas <c>0x0193</c>
+            /// and <c>0x01FF</c> to <c>tr11:0</c> use <c>cut=0</c>); leaving <c>cut=4</c> intact when
+            /// rewiring to a room with fewer than five cameras can point at an invalid camera. Pass
+            /// <paramref name="clearCameraCut"/> as <see langword="true"/> or use
+            /// <see cref="PatchDoors(IReadOnlyDictionary{EventScriptDoorTarget, EventScriptDoorPatch})"/>
+            /// for per-target camera-cut control.
+            /// </remarks>
             public int PatchDoors(IReadOnlyDictionary<EventScriptDoorTarget, EventScriptDoorTarget> targetMap, bool clearCameraCut = false)
             {
                 if (targetMap == null)
@@ -316,6 +432,71 @@ namespace IntelOrca.Biohazard.Mt.EventScript
                     PatchDoor(pending[i].Key, pending[i].Value, clearCameraCut: clearCameraCut);
 
                 return pending.Count;
+            }
+
+            /// <summary>
+            /// Non-cascadingly rewrites all doors whose current <see cref="EventScriptBuilderInstruction.DoorTarget"/>
+            /// appears in <paramref name="patchMap"/>, allowing per-target model, direction, and camera-cut overrides.
+            /// </summary>
+            public int PatchDoors(IReadOnlyDictionary<EventScriptDoorTarget, EventScriptDoorPatch> patchMap)
+            {
+                if (patchMap == null)
+                    throw new ArgumentNullException(nameof(patchMap));
+
+                var pending = new List<PendingTargetPatch>();
+                for (var i = 0; i < Instructions.Count; i++)
+                {
+                    var insn = Instructions[i];
+                    if (insn != null && insn.IsDoor && patchMap.TryGetValue(insn.DoorTarget, out var patch))
+                    {
+                        ValidatePatchForInstruction(insn, patch, nameof(patchMap));
+                        pending.Add(new PendingTargetPatch(insn, patch));
+                    }
+                }
+
+                for (var i = 0; i < pending.Count; i++)
+                    PatchDoor(pending[i].Instruction, pending[i].Patch);
+
+                return pending.Count;
+            }
+
+            private static void ValidatePatchForInstruction(
+                EventScriptBuilderInstruction doorInstruction,
+                EventScriptDoorPatch patch,
+                string paramName)
+            {
+                if (!doorInstruction.IsDoor)
+                    throw new ArgumentException($"Instruction {doorInstruction.Info.Name} is not a door opcode.", paramName);
+                if (patch.CameraCut.HasValue && patch.ClearCameraCut)
+                    throw new ArgumentException("Cannot specify both cameraCut and clearCameraCut.", paramName);
+                if (patch.CameraCut.HasValue && doorInstruction.Opcode == EventScriptOpcode.door_no_fade_out)
+                    throw new InvalidOperationException("door_no_fade_out does not have a camera cut variant.");
+            }
+
+            private readonly struct PendingOffsetPatch
+            {
+                public int Offset { get; }
+                public EventScriptBuilderInstruction Instruction { get; }
+                public EventScriptDoorPatch Patch { get; }
+
+                public PendingOffsetPatch(int offset, EventScriptBuilderInstruction instruction, EventScriptDoorPatch patch)
+                {
+                    Offset = offset;
+                    Instruction = instruction;
+                    Patch = patch;
+                }
+            }
+
+            private readonly struct PendingTargetPatch
+            {
+                public EventScriptBuilderInstruction Instruction { get; }
+                public EventScriptDoorPatch Patch { get; }
+
+                public PendingTargetPatch(EventScriptBuilderInstruction instruction, EventScriptDoorPatch patch)
+                {
+                    Instruction = instruction;
+                    Patch = patch;
+                }
             }
 
             public EventScriptFile ToEventScriptFile()
